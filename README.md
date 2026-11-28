@@ -5,7 +5,7 @@
 # 🧠 Microscope Memory
 
 **A living, self-organizing cognitive memory engine for AI agents.**  
-Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 62,938 lines of pure Rust.
+Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 77,268 lines of pure Rust (`src/**/*.rs`; 88,824 across the workspace).
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22983478.svg)](https://doi.org/10.5281/zenodo.22983478)
 [![Rust](https://img.shields.io/badge/Rust-1.91%2B-d74032?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
@@ -23,17 +23,17 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 
 Microscope Memory is a **cognitive memory engine** that models how a biological brain remembers, forgets, and learns. It runs a **12-layer cognitive architecture** across **9 hierarchical depths** (D0–D8) with **1.28 million blocks** — all backed by pure binary (`mmap`, `SIMD`, zero JSON).
 
-Think of it as the *hippocampus + neocortex + amygdala* rolled into a single 3 MB Rust binary.
+Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rust binary (`~15.3 MB` with `--features embeddings`).
 
 | Metric | Value |
 |---|---|
-| Lines of code (`src/**/*.rs`) | 62,938 |
+| Lines of code (`src/**/*.rs`) | 77,268 (`88,824` workspace total) |
 | Memory blocks (demo corpus) | 1,285,288 |
 | Blocks (benchmark corpus) | 28,679 |
-| Depths / Layers | 9 (D0–D8) / 13 |
-| Binary size | ~3.0 MB |
+| Depths / Layers | 9 (D0–D8) / 12 |
+| Binary size (`--features embeddings`, Win) | 15.3 MB |
 | WASM bundle | 151.6 KB |
-| Tests | 451 library + 88 integration + 16 hooks |
+| Tests | 505 library unit tests (plus integration & hook suites) |
 
 ### Block Distribution (demo corpus)
 
@@ -103,19 +103,19 @@ docker run -p 8080:8080 microscope-memory
 
 | Module | File | Lines | Description |
 |---|---|---|---|
-| **Epistemic** | `epistemic.rs` | 1,241 | Evidence tracking, confidence, promotion gates |
-| **Absentia** | `absentia.rs` | 498 | Silence layer — detects what's missing, not just present |
-| **Intent** | `intent.rs` | 461 | Auditatable intent generation from genome + memory + absence |
-| **Cognitive Morphogenesis** | `cognitive_morphogenesis.rs` | 826 | 7-component integration engine |
-| **Morphogenesis** | `morphogenesis.rs` | 2,200 | Biological growth algorithms (mycelium, capillary, slime mold) |
-| **Hebbian** | `hebbian.rs` | 754 | Co-activation learning (neurons that fire together, wire together) |
-| **Resonance** | `resonance.rs` | 776 | Pulse-based federation protocol |
-| **Predictive Cache** | `predictive_cache.rs` | 635 | Anticipates what you'll need next |
-| **Emotional Contagion** | `emotional_contagion.rs` | 604 | Emotional state influences memory dynamics |
-| **Pattern Recognition** | `pattern_recognition.rs` | 1,022 | Sequence, temporal, and structural pattern detection |
-| **Attention** | `attention.rs` | 510 | Attention mechanisms |
-| **Reconsolidation** | `reconsolidation.rs` | 215 | Every recall transforms the memory (like a real brain) |
-| **Dream** | `dream.rs` | 1,090 | Consolidation and pruning during idle states |
+| **Epistemic** | `epistemic.rs` | 1,375 | Evidence tracking, confidence, promotion gates |
+| **Absentia** | `absentia.rs` | 583 | Silence layer — detects what's missing, not just present |
+| **Intent** | `intent.rs` | 602 | Auditatable intent generation from genome + memory + absence |
+| **Cognitive Morphogenesis** | `cognitive_morphogenesis.rs` | 1,042 | 7-component integration engine |
+| **Morphogenesis** | `morphogenesis.rs` | 3,365 | Biological growth algorithms (mycelium, capillary, slime mold) |
+| **Hebbian** | `hebbian.rs` | 1,419 | Co-activation learning (neurons that fire together, wire together) |
+| **Resonance** | `resonance.rs` | 886 | Pulse-based federation protocol |
+| **Predictive Cache** | `predictive_cache.rs` | 719 | Anticipates what you'll need next |
+| **Emotional Contagion** | `emotional_contagion.rs` | 683 | Emotional state influences memory dynamics |
+| **Pattern Recognition** | `pattern_recognition.rs` | 1,149 | Sequence, temporal, and structural pattern detection |
+| **Attention** | `attention.rs` | 589 | Attention mechanisms |
+| **Reconsolidation** | `reconsolidation.rs` | 260 | Every recall transforms the memory (like a real brain) |
+| **Dream** | `dream.rs` | 1,568 | Consolidation and pruning during idle states |
 
 ### The Cognitive Gradient
 

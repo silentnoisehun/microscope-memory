@@ -21,7 +21,7 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 
 ## TL;DR — What Is This?
 
-Microscope Memory is a **cognitive memory engine** that models how a biological brain remembers, forgets, and learns. It runs a **12-layer cognitive architecture** across **9 hierarchical depths** (D0–D8) with **1.28 million blocks** — all backed by pure binary (`mmap`, `SIMD`, zero JSON).
+Microscope Memory is a **cognitive memory engine** that models how a biological brain remembers, forgets, and learns. It runs a **12-layer memory architecture** (with 13 cognitive modules) across **9 hierarchical depths** (D0–D8) with **1.28 million blocks** — backed by pure binary storage (`mmap`, `SIMD`, zero JSON at the storage layer; JSON is only used on external HTTP/MCP wire APIs).
 
 Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rust binary (`~15.3 MB` with `--features embeddings`).
 
@@ -99,7 +99,7 @@ docker run -p 8080:8080 microscope-memory
 
 ## 🏗️ Architecture
 
-### 13 Cognitive Modules
+### 13 Cognitive Modules (operating across the 12 memory layers)
 
 | Module | File | Lines | Description |
 |---|---|---|---|
@@ -368,7 +368,7 @@ const results = mem.recall("quantum computing", 5);
 
 ### Unit Tests
 ```bash
-cargo test            # All tests (451 lib + 88 integration)
+cargo test            # Library unit tests (505 lib) + integration & hook suites
 cargo test --lib      # Library tests only
 cargo test --test integration
 ```

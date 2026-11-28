@@ -431,6 +431,22 @@ pub fn rank_candidates(
         });
     }
 
+    // H2b: Keep depth >= 3 leaf memories (and append entries) ahead of D0-D2
+    // structural summary nodes even after caller-side re-sorting in main.rs.
+    for hit in &mut deduped {
+        let is_summary = match hit.id {
+            MemoryId::Main(idx) => reader.header(idx).depth < 3,
+            MemoryId::Append(_) => false,
+        };
+        if is_summary {
+            hit.distance += 10.0;
+        }
+    }
+    deduped.sort_by(|a, b| {
+        a.distance
+            .total_cmp(&b.distance)
+            .then_with(|| a.id.cmp(&b.id))
+    });
     deduped
 }
 

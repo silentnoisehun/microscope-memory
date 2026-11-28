@@ -222,7 +222,7 @@ Session level (a looser metric): `recall_any@10` is 98.3 for both; `recall_any@1
 - The engine is ahead on questions whose wording overlaps the stored text (assistant, knowledge-update) and behind on indirect, preference-style questions (26.4 vs 50.9). That is the known weak spot and the target of the planned fix.
 - The sample is small (10 questions per type). The full 500-question run is the confirmation and is not done yet.
 - These are retrieval numbers. They are not answer accuracy and cannot be compared with other systems' accuracy scores.
-- Results after the fix (`v1.4.6` unfloored candidate fallback and `v1.4.7` canonical-text RRF, local 60-question pilot vs FAISS `IndexFlatIP`):
+- Results after the fixes (`v1.4.6`–`v1.4.8`, local LongMemEval-S runs vs FAISS `IndexFlatIP`):
   - `v1.4.6` (`gain=1.5`): ALL NDCG@10 **54.5** vs FAISS **51.4** (`turn recall@10`: 75.8% vs 72.2%; `single-session-preference`: 43.6 vs 69.1).
   - `v1.4.8` (`H1d` + `D3+` leaf priority, 60-question pilot): ALL NDCG@10 **54.8** vs FAISS **51.4** (`+3.4`); `turn recall@1/3/5/10`: **26.9/43.1/59.5/81.2%** vs **22.8/45.1/61.2/72.2%** (`+9.0%` at `@10`); `single-session-assistant`: **83.0** vs 61.7; `knowledge-update`: **62.1** vs 57.8 (`100.0%` recall@10); `single-session-user`: **58.4** vs 51.3; `single-session-preference`: **56.7** (`90.0%` recall@10 vs 80.0%) vs 69.1; `temporal-reasoning`: **47.4** vs 43.9; `multi-session`: 21.4 vs 24.6. Reproducible harness: [`scripts/eval_longmemeval/`](scripts/eval_longmemeval/README.md).
   - `v1.4.7` full 500-question run (`470` non-abstention + `30` abstention): ALL NDCG@10 **51.7** vs FAISS **52.2**; `turn recall@1/3/5/10`: **21.0/44.4/58.1/74.8%** vs **23.8/44.2/57.2/72.7%**; `session recall_any@10`: **97.2%** vs **97.2%**. Ahead on `single-session-assistant` (77.6 vs 71.1), `single-session-user` (67.8 vs 65.4), `knowledge-update` (57.5 vs 55.3); behind on `single-session-preference` (40.3 vs 52.7), `multi-session` (41.6 vs 44.2), and `temporal-reasoning` NDCG@10 (41.2 vs 43.0, though ahead on `turn recall@10` 64.4% vs 59.1%). Full results and failed/trade-off runs are logged in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
@@ -477,7 +477,7 @@ microscope-mem config generic
 
 Available MCP tools:
 - `memory_recall` — Hierarchical recall across memory depths (D0–D8).
-- `memory_find` — Sub-microsecond phrase and keyword lookup.
+- `memory_find` — Phrase and keyword lookup across indexed blocks.
 - `memory_auto_context` — Compact operational session context.
 - `memory_timeline` — Chronological memory stream inspection.
 - `memory_doctor` — Autonomous integrity verification and self-healing.

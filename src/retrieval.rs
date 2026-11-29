@@ -375,7 +375,7 @@ pub fn rank_candidates(
     // so depth deduplication never drops a block's semantic score.
     if config.search.semantic_rank_gain > 0.0 && !semantic.is_empty() && deduped.len() > 1 {
         const RRF_K: f32 = 20.0;
-        const SEM_W: f32 = 0.6;
+        const SEM_W: f32 = 1.1;
         let mut sem_by_text: HashMap<String, f32> = HashMap::new();
         for (&idx, &sim) in &semantic.main {
             if idx < reader.block_count {

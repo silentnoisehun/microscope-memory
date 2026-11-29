@@ -19,6 +19,25 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 
 ---
 
+## 🏆 Retrieval Benchmark
+
+**LongMemEval-S · v1.4.9 · pre-registered unseen seed=123 · 60q · zero LLM · `all-MiniLM-L6-v2`**
+
+| Category | Microscope v1.4.9 | FAISS IndexFlatIP | Δ NDCG@10 |
+|---|---|---|---|
+| **ALL** | **62.4** | 56.9 | **+5.5** |
+| knowledge-update | **66.8** | 62.0 | +4.8 |
+| multi-session | **49.2** | 44.7 | +4.5 |
+| single-session-assistant | **78.2** | 75.4 | +2.8 |
+| single-session-preference | **53.9** | 51.3 | +2.6 |
+| single-session-user | **76.0** | 65.6 | +10.4 |
+| temporal-reasoning | **50.7** | 42.4 | +8.3 |
+
+> Zero LLM calls. Same `all-MiniLM-L6-v2` embeddings on both sides. Pre-registered unseen sample — no overfitting.  
+> Full protocol & raw data: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md) · [One-click reproduce ↓](#one-click-reproduce)
+
+---
+
 ## TL;DR — What Is This?
 
 Microscope Memory is a **cognitive memory engine** that models how a biological brain remembers, forgets, and learns. It runs a **12-layer memory architecture** (with 13 cognitive modules) across **9 hierarchical depths** (D0–D8) with **1.28 million blocks** — backed by pure binary storage (`mmap`, `SIMD`, zero JSON at the storage layer; JSON is only used on external HTTP/MCP wire APIs).
@@ -193,6 +212,22 @@ Two different things are timed. They must not be read as one claim.
 | FAISS IndexFlatIP | about 0.054 ms | query only, vectors already in memory, no process start |
 
 These two rows are not like for like. How much of the 87 ms is process start has not been measured; a resident / daemon-mode measurement is planned. Index build takes about 25.5 s for about 500 turns (every depth level is materialized).
+
+### <a name="one-click-reproduce"></a>One-click Reproduce
+
+```bash
+# Linux / macOS
+git clone https://github.com/silentnoisehun/microscope-memory && cd microscope-memory
+bash scripts/eval_longmemeval/reproduce.sh
+```
+
+```powershell
+# Windows
+git clone https://github.com/silentnoisehun/microscope-memory; cd microscope-memory
+.\scripts\eval_longmemeval\reproduce.ps1
+```
+
+Downloads dataset + binary, runs engine + FAISS, prints score table. Full 500q: add `--full` / `-Full`. See [`scripts/eval_longmemeval/README.md`](scripts/eval_longmemeval/README.md) for manual step-by-step.
 
 ### Retrieval quality: LongMemEval-S, 60-question pilot
 

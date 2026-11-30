@@ -21,19 +21,19 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 
 ## 🏆 Retrieval Benchmark
 
-**LongMemEval-S · v1.4.9 · 500 questions · zero LLM · `all-MiniLM-L6-v2`**
+**LongMemEval-S · v1.4.9 · 500 questions (`n=470` non-abstention) · zero LLM · `all-MiniLM-L6-v2`**
 
-| Category | Microscope v1.4.9 | FAISS IndexFlatIP | Δ NDCG@10 |
-|---|---|---|---|
-| **ALL** | **52.0** | 52.2 | **-0.2** |
-| knowledge-update | **57.5** | 55.3 | +2.2 |
-| multi-session | **43.5** | 44.2 | -0.7 |
-| single-session-assistant | **74.3** | 71.1 | +3.2 |
-| single-session-preference | **45.5** | 52.7 | -7.2 |
-| single-session-user | **67.5** | 65.4 | +2.1 |
-| temporal-reasoning | **40.7** | 43.0 | -2.3 |
+| Category | Microscope v1.4.9 NDCG@10 | FAISS NDCG@10 | Δ NDCG@10 | T_R@10 (Microscope vs FAISS) |
+|---|---:|---:|---:|---:|
+| **ALL** | 52.0 | **52.2** | -0.2 | **75.4%** vs 72.7% (+2.7%) |
+| knowledge-update | **57.5** | 55.3 | +2.2 | **89.1%** vs 84.3% |
+| multi-session | 43.5 | **44.2** | -0.7 | **62.8%** vs 60.8% |
+| single-session-assistant | **74.3** | 71.1 | +3.2 | **98.2%** vs **98.2%** |
+| single-session-preference | 45.5 | **52.7** | -7.2 | **71.1%** vs 66.7% |
+| single-session-user | **67.5** | 65.4 | +2.1 | **92.2%** vs 89.8% |
+| temporal-reasoning | 40.7 | **43.0** | -2.3 | **62.1%** vs 59.1% |
 
-> Zero LLM calls. Same `all-MiniLM-L6-v2` embeddings on both sides. Full protocol & raw data: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md) · [Reproducible harness](#one-click-reproduce)
+> Zero LLM calls. Same `all-MiniLM-L6-v2` embeddings on both sides. Bold marks the leader in each comparison. Full protocol & raw data (including `v1.4.8` at **53.2** vs 52.2 NDCG@10): [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md) · [Reproducible harness](#one-click-reproduce)
 
 
 ---
@@ -253,17 +253,15 @@ Session level (a looser metric): `recall_any@10` is 98.3 for both; `recall_any@1
 
 ### Honest summary
 
-- Overall the two are equal at the turn level on this pilot (NDCG@10 58.3 vs 58.1). This does not show the engine is better than FAISS.
-- The engine is ahead on questions whose wording overlaps the stored text (assistant, knowledge-update) and behind on indirect, preference-style questions (26.4 vs 50.9). That is the known weak spot and the target of the planned fix.
-- The sample is small (10 questions per type). The full 500-question run is the confirmation and is not done yet.
+- In the initial `v1.4.5` 60-question pilot, the two engines were equal at the turn level (NDCG@10 58.3 vs 58.1), ahead on direct-wording categories and behind on indirect preference questions (26.4 vs 50.9).
+- The full 500-question confirmation runs (`v1.4.7`–`v1.4.9`) are now complete and logged below and in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
 - These are retrieval numbers. They are not answer accuracy and cannot be compared with other systems' accuracy scores.
 - Results after the fixes (`v1.4.6`–`v1.4.8`, local LongMemEval-S runs vs FAISS `IndexFlatIP`):
   - `v1.4.6` (`gain=1.5`): ALL NDCG@10 **54.5** vs FAISS **51.4** (`turn recall@10`: 75.8% vs 72.2%; `single-session-preference`: 43.6 vs 69.1).
   - `v1.4.8` (`H1d` + `D3+` leaf priority, 60-question pilot): ALL NDCG@10 **54.8** vs FAISS **51.4** (`+3.4`); `turn recall@1/3/5/10`: **26.9/43.1/59.5/81.2%** vs **22.8/45.1/61.2/72.2%** (`+9.0%` at `@10`); `single-session-assistant`: **83.0** vs 61.7; `knowledge-update`: **62.1** vs 57.8 (`100.0%` recall@10); `single-session-user`: **58.4** vs 51.3; `single-session-preference`: **56.7** (`90.0%` recall@10 vs 80.0%) vs 69.1; `temporal-reasoning`: **47.4** vs 43.9; `multi-session`: 21.4 vs 24.6. Reproducible harness: [`scripts/eval_longmemeval/`](scripts/eval_longmemeval/README.md).
   - `v1.4.8` full 500-question run (`470` non-abstention + `30` abstention): ALL NDCG@10 **53.2** vs FAISS **52.2** (`+1.0`); `turn recall@1/3/5/10`: 22.0/**45.9**/**59.2**/**76.4%** vs **23.8**/44.2/57.2/72.7% (`+3.7%` at `@10`); `session recall_any@10`: **97.9%** vs 97.2%; `session recall_all@10`: **84.7%** vs 82.3%. Ahead on `single-session-assistant` (**77.9** vs 71.1), `single-session-user` (**71.1** vs 65.4), `knowledge-update` (**58.6** vs 55.3); ahead on `turn recall@10` in `temporal-reasoning` (**66.2%** vs 59.1%, NDCG@10 42.3 vs 43.0) and `multi-session` (**62.4%** vs 60.8%, NDCG@10 43.1 vs 44.2); behind on `single-session-preference` (43.0 vs **52.7**). Full results and failed/trade-off runs are logged in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
-  - `v1.4.9` (`SEM_W=1.1`, pre-registered unseen seed=123 sample, 60 questions): ALL NDCG@10 **62.4** vs FAISS **56.9** (`+5.5`); wins **all 6 categories** — `knowledge-update`: **66.8** vs 62.0; `multi-session`: **49.2** vs 44.7; `single-session-assistant`: **78.2** vs 75.4; `single-session-preference`: **53.9** vs 51.3; `single-session-user`: **76.0** vs 65.6; `temporal-reasoning`: **50.7** vs 42.4. Zero LLM, same `all-MiniLM-L6-v2` embeddings, pre-registered protocol: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
-  - `v1.4.9` **full 500-question run** (`470` non-abstention + `30` abstention): ALL NDCG@10 **52.0** vs FAISS **52.2** (`-0.2`); `T_R@1/3/5/10`: 20.8/43.9/58.0/75.4% vs 23.8/44.2/57.2/72.7%; `ku`: **57.5** vs 55.3 (`+2.2`); `ms`: **43.5** vs 44.2 (`-0.7`); `asst`: **74.3** vs 71.1 (`+3.2`); `pref`: **45.5** vs 52.7 (`-7.2`); `user`: **67.5** vs 65.4 (`+2.1`); `temp`: **40.7** vs 43.0 (`-2.3`). Full protocol: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
-
+  - `v1.4.9` (`SEM_W=1.1`) **full 500-question run** (`470` non-abstention + `30` abstention): ALL NDCG@10 52.0 vs FAISS **52.2** (`-0.2`); `T_R@1/3/5/10`: 20.8/43.9/**58.0**/**75.4%** vs **23.8**/**44.2**/57.2/72.7%; `ku`: **57.5** vs 55.3 (`+2.2`); `ms`: 43.5 vs **44.2** (`-0.7`); `asst`: **74.3** vs 71.1 (`+3.2`); `pref`: 45.5 vs **52.7** (`-7.2`); `user`: **67.5** vs 65.4 (`+2.1`); `temp`: 40.7 vs **43.0** (`-2.3`). Full protocol: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
+  - `v1.4.9` (`SEM_W=1.1`, pre-registered unseen `seed=123` pilot sample, `n=10` per category, 60 questions — note: this 6-category lead did not hold on the full 500-question run above): ALL NDCG@10 **62.4** vs FAISS 56.9 (`+5.5`); `knowledge-update`: **66.8** vs 62.0; `multi-session`: **49.2** vs 44.7; `single-session-assistant`: **78.2** vs 75.4; `single-session-preference`: **53.9** vs 51.3; `single-session-user`: **76.0** vs 65.6; `temporal-reasoning`: **50.7** vs 42.4. Zero LLM, same `all-MiniLM-L6-v2` embeddings, pre-registered protocol: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
 ---
 
 ## 🛠️ CLI Commands

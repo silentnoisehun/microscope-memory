@@ -498,11 +498,12 @@ pub fn rank_candidates(
             sem_score_by_pos[pos] = Some(sim);
         }
 
-        let (sim_min, sim_max) = if let (Some(first), Some(last)) = (sem_order.first(), sem_order.last()) {
-            (last.1, first.1)
-        } else {
-            (0.0, 0.0)
-        };
+        let (sim_min, sim_max) =
+            if let (Some(first), Some(last)) = (sem_order.first(), sem_order.last()) {
+                (last.1, first.1)
+            } else {
+                (0.0, 0.0)
+            };
         let sim_span = (sim_max - sim_min).max(1e-4);
         let lex_trust = (max_lex / 0.50).clamp(trust_min, 1.0);
 
@@ -684,10 +685,7 @@ mod tests {
         let cosine = vec![Some(0.3f32), Some(0.9), Some(0.6)];
         let blended = rerank_scores(&hybrid, &cosine, 1.0);
         for (got, want) in blended.iter().zip([0.0f32, 1.0, 0.5]) {
-            assert!(
-                (got - want).abs() < 1e-5,
-                "expected {want}, got {got}"
-            );
+            assert!((got - want).abs() < 1e-5, "expected {want}, got {got}");
         }
         // The cosine order is the reverse of the hybrid order for the middle
         // hit, which is the whole point of the block.

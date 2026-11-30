@@ -809,7 +809,10 @@ mod tests {
             "weights must average 1.0, got {mean} from {weights:?}"
         );
         // A rarer word must not be worth less than a common one.
-        assert!(weights[0] > weights[2], "cat must outweigh diabetes: {weights:?}");
+        assert!(
+            weights[0] > weights[2],
+            "cat must outweigh diabetes: {weights:?}"
+        );
     }
 
     #[test]

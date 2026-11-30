@@ -13,6 +13,9 @@ cd "$REPO_ROOT"
 
 BIN="${BIN:-./microscope-mem}"
 DATA="longmemeval_s_cleaned.json"
+# The per-question embed build is the bottleneck; running the questions in
+# parallel does not change a single measured number.
+WORKERS="${WORKERS:-4}"
 
 echo "=== Microscope Memory × LongMemEval-S ==="
 echo "Repo:  $REPO_ROOT"
@@ -61,7 +64,7 @@ if [ $FULL -eq 1 ]; then
   ENG="eng500_repro.json"
   FA="fa500_repro.json"
   INPUT="$DATA"
-  echo "[4/5] Running full 500-question eval (~3-4h)..."
+  echo "[4/5] Running full 500-question eval (~1h with $WORKERS workers)..."
 else
   ENG="eng60_repro.json"
   FA="fa60_repro.json"
@@ -71,10 +74,10 @@ else
 fi
 
 echo "      Running Microscope engine..."
-PYTHONIOENCODING=utf-8 python scripts/eval_longmemeval/run_engine.py "$INPUT" "$ENG" --bin "$BIN"
+PYTHONIOENCODING=utf-8 python scripts/eval_longmemeval/run_engine_parallel.py "$INPUT" "$ENG" --bin "$BIN" --workers "$WORKERS"
 
 echo "      Running FAISS baseline..."
-PYTHONIOENCODING=utf-8 python scripts/eval_longmemeval/run_faiss.py "$INPUT" "$FA"
+PYTHONIOENCODING=utf-8 python scripts/eval_longmemeval/run_faiss_parallel.py "$INPUT" "$FA" --workers "$WORKERS"
 
 # ── 5. Score ──────────────────────────────────────────────────────────────────
 echo "[5/5] Scoring..."

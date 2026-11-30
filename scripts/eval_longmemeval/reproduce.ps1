@@ -10,6 +10,9 @@ Set-Location $RepoRoot
 
 $Bin  = if ($env:BIN) { $env:BIN } else { ".\microscope-mem.exe" }
 $Data = "longmemeval_s_cleaned.json"
+# The per-question embed build is the bottleneck; running the questions in
+# parallel does not change a single measured number.
+$Workers = if ($env:WORKERS) { $env:WORKERS } else { 4 }
 
 Write-Host "=== Microscope Memory x LongMemEval-S ===" -ForegroundColor Cyan
 Write-Host "Repo:  $RepoRoot"
@@ -50,7 +53,7 @@ if ($Full) {
     $Eng   = "eng500_repro.json"
     $Fa    = "fa500_repro.json"
     $Input = $Data
-    Write-Host "[4/5] Running full 500-question eval (~3-4h)..." -ForegroundColor Yellow
+    Write-Host "[4/5] Running full 500-question eval (~1h with $Workers workers)..." -ForegroundColor Yellow
 } else {
     $Eng   = "eng60_repro.json"
     $Fa    = "fa60_repro.json"
@@ -60,10 +63,10 @@ if ($Full) {
 }
 
 Write-Host "      Running Microscope engine..."
-python scripts\eval_longmemeval\run_engine.py $Input $Eng --bin $Bin
+python scripts\eval_longmemeval\run_engine_parallel.py $Input $Eng --bin $Bin --workers $Workers
 
 Write-Host "      Running FAISS baseline..."
-python scripts\eval_longmemeval\run_faiss.py $Input $Fa
+python scripts\eval_longmemeval\run_faiss_parallel.py $Input $Fa --workers $Workers
 
 # 5. Score
 Write-Host "[5/5] Scoring..." -ForegroundColor Yellow

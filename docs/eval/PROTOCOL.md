@@ -75,6 +75,9 @@ H1c (pre-registered after H1b regressed preference NDCG@10): apply Reciprocal Ra
 H1d (pre-registered after H1c lost cosine scores on deduplicated blocks from different depths): build a `canonical_result_text -> max cosine` lookup from `semantic` inside `rank_candidates` so RRF (k=20, w=0.6) never drops a hit's cosine rank across depth deduplication.
 H2b (pre-registered after 500q run showed 9.6% of top-10 hits were D0-D2 summary nodes): partition `deduped` in `rank_candidates` so `depth >= 3` leaf memories (and append entries) always rank ahead of `depth < 3` summary nodes, keeping summary nodes only as tail fallback. Simulated on 500q `eng_500_v147`: ALL NDCG@10 51.7 -> 53.2 (vs FAISS 52.2), T_R@10 74.8% -> 76.4% (vs FAISS 72.7%).
 H1e (pre-registered after 500q v1.4.8 showed T_R@1 losses on temp/ms/pref): raise RRF `SEM_W` from `0.6` to `1.1` in `src/retrieval.rs` (note: `BLOCK_DATA_SIZE` is already 16 KiB). Simulated on 470q: ALL NDCG@10 53.9 vs FAISS 52.2, winning 5 of 6 categories (asst 72.8, user 67.6, ku 58.1, temp 44.8, ms 45.5, pref 51.1).
+H4 (v2.0.0, pre-registered after 500q v1.4.9 showed `in60` recall at 98–100% across categories while NDCG@10 trailed FAISS on `preference` and `temporal-reasoning` due to uniform stopword lexical weighting and rank-only RRF discarding cosine margin):
+  1. **IDF-weighted lexical scoring** (`TextIndex::idf_weights` using `ln(1 + (N - df + 0.5)/(df + 0.5))` + `RelevanceQuery::lexical_score_weighted`) so common stopwords/templates ("what", "was", "last", "week", "any", "tips") cannot outrank rare entity matches.
+  2. **Cosine-preserving query-adaptive fusion** inside `rank_candidates`: preserve min-max normalized raw cosine (`sem_norm`) alongside `sem_rrf`, and scale `hyb_rrf` weight by `lex_trust = (max_idf_lex / 0.5).clamp(0.25, 1.0)` so indirect/paraphrased queries (`preference`, paraphrased `temporal`) follow semantic cosine while exact entity queries (`assistant`, `user`, `knowledge-update`) combine both signals.
 
 ### Pre-registered unseen validation sample (`seed=123`, excluding `sub60`, `rand42`, `rand43`)
 
@@ -87,6 +90,101 @@ H1e (pre-registered after 500q v1.4.8 showed T_R@1 losses on temp/ms/pref): rais
   - `single-session-preference`: `['6b7dfb22', '38146c39', '95228167', '07b6f563', '0a34ad58', 'b0479f84', 'd6233ab6', '1da05512', 'b6025781', 'fca70973']`
   - `single-session-user`: `['8e9d538c', '94f70d80', '3f1e9474', '15745da0', 'a82c026e', 'b86304ba', 'b320f3f8', 'faba32e5', 'ec81a493', 'caf9ead2']`
   - `temporal-reasoning`: `['gpt4_4edbafa2', 'b46e15ee', '0db4c65d', '4dfccbf8', 'gpt4_d9af6064', 'gpt4_70e84552', 'gpt4_76048e76', 'gpt4_88806d6e', 'gpt4_2d58bcd6', 'cc6d1ec1']`
+
+### Pre-registered unseen validation sample (`seed=456`, excluding `sub60`, `rand42`, `rand43`, `seed123` + 10 remaining `pref`)
+
+- Sample file: `sub_seed456_clean.json` (`60` questions, `10` per type, SHA-256: `0f23ac9dc33de52adbc37241daabe603fd8cf4f8fd39e2e05e61e5a00afee539`).
+- Pre-registered IDs (recorded BEFORE running `v2.0.0`):
+  - `knowledge-update`: `['10e09553', 'ba61f0b9', '9bbe84a2', 'dfde3500', 'b6019101', 'eace081b', 'cc5ded98', 'cf22b7bf', '7401057b', '7e974930']`
+  - `multi-session`: `['eeda8a6d', '7405e8b1', 'ba358f49', 'b3c15d39', '7024f17c', '67e0d0f2', '1192316e', 'gpt4_15e38248', 'd3ab962e', '60472f9c']`
+  - `single-session-assistant`: `['71a3fd6b', '3249768e', '2bf43736', '8b9d4367', 'b759caee', '4baee567', '352ab8bd', '58470ed2', '3e321797', 'e3fc4d6e']`
+  - `single-session-preference`: `['06f04340', '1a1907b4', '09d032c9', 'd24813b1', '57f827a0', '505af2f5', '75f70248', 'a89d7624', '1d4e3b97', '1c0ddc50']`
+  - `single-session-user`: `['726462e0', 'a06e4cfe', '76d63226', '4100d0a0', '0862e8bf', '4fd1909e', '25e5aa4f', '75499fd8', '1faac195', 'c8c3f81d']`
+  - `temporal-reasoning`: `['gpt4_7ddcf75f', 'gpt4_5dcc0aab', 'gpt4_d6585ce8', 'gpt4_fe651585', '6613b389', '9a707b82', 'gpt4_1e4a8aec', 'gpt4_8279ba02', '71017277', 'gpt4_f420262c']`
+
+H4 **FAILED** on the pre-registered `seed=456` sample: ALL NDCG@10 = 48.4 vs FAISS 53.1 (-4.7), and it lost in all six categories. The run is kept in the results log; nothing is re-seeded.
+
+H4b (v2.0.0, pre-registered after the H4 failure above, BEFORE the re-measurement). Two defects were identified in the H4 code by reading it and by measuring the lexical score on a real index built by the same code:
+
+1. **An absent query token received the maximum IDF weight and still inflated the coverage denominator.** `token_df` returned `0` for a token that does not occur in the corpus, and the raw BM25-style weight for `df = 0` is `ln(1 + (N + 0.5) / 0.5) = ln(2N + 2)`, the largest weight in the whole vector (measured on a 35,428-block index: 11.17 for an absent token vs 5.4-10.1 for present ones). `token_similarity` can only return `1.0` for an exact hit, a scaled match for a 5+ character common prefix, and `0.0` otherwise, so such a token adds **nothing** to the numerator while still taking ~22% of the denominator. The coverage of every candidate is therefore divided by a larger constant, the spread between candidates shrinks (measured: the top-30 lexical spread fell 26%), and the spatial/temporal terms take over the ranking. Fix: a token with `df = 0` gets weight `0`.
+2. **`token_df` was not a document frequency.** For tokens of 5+ characters it returned the maximum posting length across every corpus word sharing the 5-character prefix, so a rare entity was weighted as if it were common (measured: 336 of 2,252 words, 14.9%, had an inflated `df`; `"memory"` with `df = 2` was weighted as if `df = 159`). Fix: the exact corpus word is looked up first; the prefix family is only the fallback for tokens of 5+ characters, which can still prefix-match.
+
+Both fixes keep the original scale: the weights are normalised to mean `1.0` over the tokens that carry evidence and clamped to `[0.2, 3.0]`, so the lexical score keeps the weight it has in the hybrid sum and no single rare token can take over the coverage. The fusion is returned to the v1.4.9 shape (`SEM_W = 1.1`, hybrid RRF weight `1.0`, no `lex_trust` down-scaling, no cosine-margin term), because the measured defect analysis showed that the H4 fusion term (`COS_W * sem_norm`, spread 0.06) outranks the hybrid channel (spread 0.028) and `lex_trust = 0.25` shrinks the hybrid channel to a spread of 0.0069 — i.e. the paraphrase queries were reduced to "rank by raw cosine", which discards the lexical, spatial and temporal signals that beat FAISS in the first place. The `cosine-preserving` and `query-adaptive` ideas are kept as environment-overridable knobs with the v1.4.9 values as their compiled defaults, so they can be re-measured without a rebuild.
+
+Additional fix found while reading the same code: `RelevanceQuery::new` filtered query tokens by **byte** length (`token.len() > 2`) while `token_df` counted **characters**. A 2-character Hungarian token such as "aő" is 3 bytes in UTF-8, passed the byte filter, could never match a corpus word, and still took a large share of the IDF denominator. The filter now counts characters.
+
+### Pre-registered unseen validation sample (`seed=789`, excluding `sub60`, `rand42`, `rand43`, `seed123`, `seed456`)
+
+- The `rand42` and `rand43` sets were reconstructed from `random.Random(42)` / `random.Random(43)` and verified against the count recorded for `seed=123` (union with `sub60` = 155 ids, matching the protocol).
+- `single-session-preference` is **exhausted**: the category holds 30 non-abstention questions in total and all 30 were used by the earlier development samples (`sub60`, `rand42`, `rand43`, `seed123`, `seed456`). The sample therefore carries **10 questions in each of the 5 remaining categories and no preference question**. The preference category is reported as "not measured on unseen data" rather than as a win.
+- Sample file: `sub_seed789_clean.json` (`50` questions, `10` per type, SHA-256: `a67138d5fdeb3be387e0286a327d3b1e1aa76b37333802e415fceb0d772404dd`).
+- Pre-registered IDs (recorded BEFORE running `v2.0.0`):
+  - `knowledge-update`: `['603deb26', 'c6853660', '42ec0761', '0f05491a', '07741c45', '618f13b2', '22d2cb42', 'e66b632c', '7a87bd0c', '59524333']`
+  - `multi-session`: `['4adc0475', 'a346bb18', 'gpt4_372c3eed', '3fdac837', 'e25c3b8d', '77eafa52', '37f165cf', '21d02d0d', '8979f9ec', '9ee3ecd6']`
+  - `single-session-assistant`: `['e8a79c70', 'fca762bc', '28bcfaac', 'c7cf7dfd', '41275add', 'c8f1aeed', 'eaca4986', '8464fc84', '8aef76bc', 'ac031881']`
+  - `single-session-user`: `['95bcc1c8', '001be529', 'ad7109d1', '29f2956b', '60d45044', '8550ddae', 'd52b4f67', '8a137a7f', '8ebdbe50', 'e01b8e2f']`
+  - `temporal-reasoning`: `['gpt4_65aabe59', 'gpt4_e414231e', 'gpt4_7ca326fa', 'gpt4_af6db32f', 'gpt4_e061b84f', 'gpt4_2655b836', 'gpt4_45189cb4', 'gpt4_483dd43c', 'd01c6aa8', 'gpt4_7f6b06db']`
+
+### Fusion configuration sweep — decision rule (fixed BEFORE the sweep was scored)
+
+The H4b candidates are measured on the **full 60-question `seed=456` sample** with the same index per question, so every configuration is compared on the same questions (paired). The configurations differ only in environment-overridable knobs, never in the index build:
+
+| name | IDF | `COS_W` | `LEX_TRUST_MIN` | `SEM_W` |
+|---|---|---|---|---|
+| `base_v149` | off | 0 | 1.0 | 1.1 |
+| `idf_fixed` | **on (fixed)** | 0 | 1.0 | 1.1 |
+| `idf_cos010` | on | 0.01 | 1.0 | 1.1 |
+| `idf_cos002` | on | 0.02 | 1.0 | 1.1 |
+| `idf_trust075` | on | 0 | 0.75 | 1.1 |
+| `idf_trust050` | on | 0 | 0.5 | 1.1 |
+| `idf_semw14` | on | 0 | 1.0 | 1.4 |
+| `h4_like_cos006` | on | 0.06 | 0.25 | 1.2 |
+
+Decision rule, fixed in advance:
+
+1. Primary metric: ALL NDCG@10 on the 60-question sample.
+2. A configuration is only accepted over `base_v149` if it is **not worse** on ALL NDCG@10 and **not worse** on turn recall@10.
+3. If two configurations are within one question of each other (about 1.7 NDCG points on 60 questions), the difference is noise. In that case the **simpler** change wins: a defect fix (`idf_fixed`) is preferred over a new fusion term, and the v1.4.9 fusion is preferred over a new one.
+4. `base_v149` must reproduce the released v1.4.9 binary exactly on the same questions. If it does not, the sweep measures the refactor instead of the configuration and the sweep is void.
+5. The winning configuration is then measured on the fresh `seed=789` sample and on the full 500-question set. Only those numbers are published for `v2.0.0`.
+
+H5 (v2.0.0, pre-registered after the fusion sweep above produced no winning configuration and after the `seed=456` control showed that the **ordering**, not the candidate set, is where the gap to FAISS lives; written and committed BEFORE the rerank sweep was run).
+
+**Defect.** The RRF fusion inside `rank_candidates` is rank-based: a hit contributes `1/(k + rank)`. The raw cosine margin between two hits is therefore discarded — a hit with a clearly higher cosine can receive exactly the same contribution as a much weaker one. The measured consequence on the full 500-question set: the engine finds a **better candidate set** than FAISS (turn recall@10 75.4% vs 72.7%) but **orders it slightly worse** (NDCG@10 52.0 vs 52.2). FAISS orders by raw cosine (`IndexFlatIP`), so the signal the engine throws away is exactly the one the baseline uses.
+
+**Fix.** A pure-cosine rerank over the top-N hybrid hits, in `src/retrieval.rs` (`rank_candidates`), with two environment-overridable knobs:
+
+| knob | meaning | compiled default |
+|---|---|---|
+| `MICROSCOPE_COS_RERANK` | N — how many of the top hybrid hits are reranked | 0 (off) |
+| `MICROSCOPE_COS_RERANK_W` | w — the share of the cosine signal in the blend (w=1 is a pure cosine rerank) | 1.0 |
+
+Mechanics: inside the top-N block the hybrid distance and the raw cosine are both min-max normalised to `[0, 1]`, the blended score is `(1 - w) * hybrid + w * cosine`, and the blended score is mapped back into the block's own distance range — so only the order **inside** the block changes and the boundary with the (N+1)-th hit is preserved. A hit with no cosine evidence keeps its hybrid score (a missing signal is not a negative signal). The block runs **before** the D0-D2 summary penalty, so a reranked summary node cannot climb back into the top-10.
+
+**Sweep (paired, on the full 60-question `seed=456` development sample, one index per question):**
+
+| name | `COS_RERANK` | `COS_RERANK_W` |
+|---|---|---|
+| `rerank_off` | 0 | 1.0 |
+| `rerank_n10_pure` | 10 | 1.0 |
+| `rerank_n20_pure` | 20 | 1.0 |
+| `rerank_n30_pure` | 30 | 1.0 |
+| `rerank_n60_pure` | 60 | 1.0 |
+| `rerank_n20_half` | 20 | 0.5 |
+| `rerank_n40_half` | 40 | 0.5 |
+
+**Decision rule, fixed in advance (same rules as the fusion sweep above):**
+
+1. Primary metric: ALL NDCG@10 on the 60-question `seed=456` sample.
+2. A configuration is accepted over `rerank_off` only if it is **not worse** on ALL NDCG@10 **and** **not worse** on turn recall@10.
+3. Differences within one question (~1.7 NDCG points on 60 questions) are noise; in that case the **simpler** change wins.
+4. `rerank_off` must reproduce the control run of the same build exactly; otherwise the sweep measures the refactor instead of the configuration and the sweep is void.
+5. The accepted configuration is then measured on the fresh pre-registered `seed=789` sample and on the full 500-question set. **Only those numbers are published for `v2.0.0`.** If no configuration passes, the rerank stays off (compiled default 0) and that outcome is reported as such.
+
+**Contradiction rule (fixed in advance, before any rerank number is known).** The development sweep and the unseen validation sample can disagree. If the accepted configuration does **not** hold on the fresh pre-registered `seed=789` sample — that is, if it is worse than the `rerank_off` control on ALL NDCG@10 or worse on turn recall@10 there — then the rerank is **not** enabled in the release: the compiled default stays `MICROSCOPE_COS_RERANK = 0`, the contradicting run is reported in the results log, and `v2.0.0` ships with the rerank off. A configuration that only looks good on the sample it was tuned on is exactly what this rule exists to catch. The same rule applies in reverse: if the rerank holds on `seed=789` but loses on the 500-question set, that is reported as a trade-off, not as a win.
+
+**Prediction (written before the sweep was scored):** the rerank should help where the gold turn is semantically close but lexically weak (`single-session-preference`, `temporal-reasoning`) and cost something where the lexical/spatial signals carry the answer (`single-session-assistant`, `knowledge-update`, where the engine is ahead of FAISS by +3.2 / +2.1 / +2.2 on the 500-question set). Expected net effect on the dev sample: **0 to +5 ALL NDCG@10**, with turn recall@10 unchanged (the candidate set does not change; only the order inside the top-N does). A larger gain than +5 would mean the sweep is measuring something other than the rerank (a stale index, a changed candidate set) and is investigated before it is believed. Turn recall@1 is expected to *drop* slightly: a pure cosine order puts the lexically strongest hit first less often than the hybrid does.
+
 H2. A candidate cutoff or floor truncates the list, which explains the 18-60 hits and the 5 missing gold turns.
 H3 (documentation only). Speed claims mix two different operations (see section 8).
 Out of scope: index build time (about 26 s per 500 turns; materializes every depth level). This is a cost, not a quality defect.
@@ -146,6 +244,18 @@ Step C (500 questions)
 - Timestamp: [_____________________]
 - Predicted overall NDCG@10: [_____]
 
+### v2.0.0 predictions (recorded 2026-11-30, BEFORE the 500-question run finished)
+
+- Timestamp of prediction: 2026-11-30 17:25 (the run was at ~150/500 questions)
+- Predicted `v2.0.0` ALL NDCG@10 on the 500-question set: **51.5 – 52.5** (the `v1.4.9` value on the same set is 52.0)
+- Predicted `v2.0.0` ALL NDCG@10 vs FAISS: **parity or slightly behind** (FAISS 52.2). *This is a prediction of not winning on NDCG@10.*
+- Predicted `v2.0.0` ALL turn recall@10: **74 – 77%** (the `v1.4.9` value on the same set is 75.4%, FAISS 72.7%)
+- Predicted `single-session-preference`: still behind FAISS, roughly unchanged (the `v1.4.9` gap is -7.2)
+
+Reasoning, stated before the result: the H4b change corrects the lexical weighting, and its **measured** effect on the paired dev subset was nil (the fixed-IDF configuration and the uniform-weight configuration produced the same metrics, and the same per-category numbers for `preference` and `temporal-reasoning`). The gap to FAISS is concentrated in `single-session-preference` (-7.2) and `temporal-reasoning` (-2.3), neither of which the lexical weighting touches. The eight-configuration fusion sweep produced no configuration that beat the baseline on the paired subset. So the expectation is parity, not a win.
+
+What would falsify this prediction: a `v2.0.0` NDCG@10 above 52.2 on the 500-question set, or a `single-session-preference` NDCG@10 above the `v1.4.9` value of 45.5 by more than the ~1.7-point noise band.
+
 ## 11. Results log (append only, nothing deleted)
 
 | Date | Step | Setting | Result | Verdict |
@@ -168,3 +278,20 @@ Step C (500 questions)
 | 2026-11-29 | H1e | v1.4.9 (SEM_W=1.1) unseen seed=123 sample (60q, pre-registered, SHA-256: 0a6bc8395af9c4461a5c14cceb6083d43def32d857a2f82e36840788498023ed) | ALL NDCG@10=62.4 vs FAISS 56.9 (+5.5); T_R@1/3/5/10=33.1/58.2/71.4/81.8 vs 25.8/48.9/65.1/82.2; S_any@10=98.3 vs 96.7; ku=66.8 vs 62.0 (+4.8), ms=49.2 vs 44.7 (+4.5), asst=78.2 vs 75.4 (+2.8), pref=53.9 vs 51.3 (+2.6), user=76.0 vs 65.6 (+10.4), temp=50.7 vs 42.4 (+8.3) | PASS: wins ALL 6 categories on unseen pre-registered sample; zero regressions |
 
 | 2026-11-29 | Step C | v1.4.9 (SEM_W=1.1) all-500 (470 non-abs + 30 abs) | ALL NDCG@10=52.0 vs FAISS 52.2 (-0.2); T_R@1/3/5/10=20.8/43.9/58.0/75.4 vs 23.8/44.2/57.2/72.7; S_any@10=97.4 vs 97.2; ku=57.5 vs 55.3 (+2.2), ms=43.5 vs 44.2 (-0.7), asst=74.3 vs 71.1 (+3.2), pref=45.5 vs 52.7 (-7.2), user=67.5 vs 65.4 (+2.1), temp=40.7 vs 43.0 (-2.3) | MIXED: 3/6 categories won on full 500q |
+| 2026-11-30 | H4 | v2.0.0 candidate (IDF-weighted lexical + cosine-preserving adaptive fusion) unseen seed=456 sample (60q, pre-registered, SHA-256: 0f23ac9dc33de52adbc37241daabe603fd8cf4f8fd39e2e05e61e5a00afee539) | ALL NDCG@10=48.4 vs FAISS 53.1 (-4.7); T_R@1/3/5/10=22.8/44.8/54.0/71.3 vs 29.8/49.0/58.2/71.8; S_any@10=96.7 vs 98.3; ku=46.1 vs 52.3, ms=37.9 vs 41.9, asst=79.5 vs 79.9, pref=30.0 vs 37.6, user=70.6 vs 71.9, temp=26.4 vs 35.2 | FAIL on this sample (behind in 6/6). The control run below shows the change is not the cause |
+| 2026-11-30 | H4 control | v1.4.9 (SEM_W=1.1), released binary SHA-256 84747545101608111a74215bdfb69994bea11543c64a2cb432bd4dc99eb34992, on the SAME pre-registered seed=456 sample (60q) | ALL NDCG@10=48.3 vs FAISS 53.1 (-4.8); T_R@1/3/5/10=22.8/45.7/56.5/69.3 vs 29.8/49.0/58.2/71.8; S_any@10=95.0 vs 98.3; ku=46.9 vs 52.3, ms=38.7 vs 41.9, asst=79.5 vs 79.9, pref=26.7 vs 37.6, user=70.2 vs 71.9, temp=27.7 vs 35.2 | ATTRIBUTION: the v1.4.9 baseline is at the same level as the H4 candidate (48.3 vs 48.4 NDCG@10) and also loses to FAISS on this sample. The seed=456 loss is therefore a property of the sample, not of the H4 change. The seed=123 win (+5.5) did not reproduce on a second unseen sample |
+| 2026-11-30 | H4b | v2.0.0 candidate (fixed IDF + v1.4.9 fusion shape) all-500 (470 non-abs + 30 abs), binary SHA-256 46f7867e1fa0d3b75b5ec962380cbcfdf8f2a20dddc6e519f47ebfed158ade52 | ALL NDCG@10=52.3 vs FAISS 52.2 (+0.1); T_R@1/3/5/10=20.4/44.3/58.7/76.1 vs 23.8/44.2/57.2/72.7 (+3.4 at @10); ku=58.0 vs 55.3 (+2.7), ms=44.6 vs 44.2 (+0.4), asst=73.3 vs 71.1 (+2.2), pref=44.9 vs 52.7 (-7.7), user=66.3 vs 65.4 (+0.9), temp=41.9 vs 43.0 (-1.0) | The prediction (51.5-52.5, parity) held: 52.3 is inside the predicted band and the NDCG@10 gap is +0.1, i.e. **inside the noise band, not a win**. The candidate set is clearly ahead (T_R@10 76.1 vs 72.7). The `single-session-preference` gap (-7.7) is unchanged in character and is the reason the H5 rerank was tried |
+| 2026-11-30 | H4b control | v2.0.0 release candidate (fixed IDF, rerank off) on the pre-registered seed=456 development sample (60q), binary SHA-256 e22994f7afb8a0c238525fae08290e1b8b4ae1529cc570ca22aca0d210ae428e | ALL NDCG@10=48.7 vs FAISS 53.1 (-4.4); T_R@1/3/5/10=22.8/45.7/57.3/70.2 vs 29.8/49.0/58.2/71.8; ku=46.7 vs 52.3, ms=38.8 vs 41.9, asst=79.5 vs 79.9, pref=27.0 vs 37.6, user=70.6 vs 71.9, temp=29.8 vs 35.2 | The development sample remains hard for every engine version measured on it (48.3 / 48.4 / 48.7). It is used for tuning only; no published number comes from it |
+| 2026-11-30 | H5 sweep | pure-cosine rerank over the top-N hybrid hits, 7 configurations, paired on the 60q seed=456 development sample, one index per question | `rerank_off` reproduces the control exactly (48.7227 vs 48.7227 NDCG@10, 60/60 identical hit lists) -> the sweep is valid. Best configuration `rerank_n40_half` 48.6 (-0.2), `rerank_n10_pure` 48.4 (-0.3), `rerank_n20_pure` 48.3 (-0.4), `rerank_n30_pure` 48.3 (-0.4), `rerank_n60_pure` 48.3 (-0.4), `rerank_n20_half` 48.2 (-0.6); T_R@10 69.7-71.3 vs the control's 70.2 | **NO configuration accepted**: every one of them is worse than the control on ALL NDCG@10, and the decision rule required "not worse" on both ALL NDCG@10 and turn recall@10. The pure cosine order helps `single-session-user` (70.6 -> 76.3) but costs `temporal-reasoning` (29.8 -> 23.1) and `knowledge-update` (46.7 -> 45.7): the hybrid's spatial/temporal signals carry those categories. **The rerank stays off** (compiled default `MICROSCOPE_COS_RERANK = 0`) and the code stays as an environment-overridable, tested, documented knob |
+| 2026-11-30 | H5 validation | v2.0.0 release candidate (fixed IDF, rerank off) on the fresh pre-registered unseen `seed=789` sample (50q, SHA-256 a67138d5fdeb3be387e0286a327d3b1e1aa76b37333802e415fceb0d772404dd), binary SHA-256 e22994f7afb8a0c238525fae08290e1b8b4ae1529cc570ca22aca0d210ae428e | ALL NDCG@10=63.0 vs FAISS 61.6 (+1.4); T_R@1/3/5/10=30.7/53.3/71.0/90.3 vs 32.0/53.0/67.7/86.0 (+4.3 at @10); S_any@10=100.0 vs 100.0; ku=55.1 vs 55.0 (+0.1), ms=68.1 vs 64.2 (+3.9), asst=79.5 vs 78.8 (+0.7), user=71.0 vs 68.3 (+2.7), temp=41.6 vs 41.7 (-0.1); `single-session-preference` **not measured** (the category has no unseen question left) | **PASS on unseen data**: the engine is ahead on ALL NDCG@10 (+1.4) and on turn recall@10 (+4.3), and it wins 4 of the 5 measured categories. This sample was never used for tuning |
+
+### Pre-registration integrity check (run after the `seed=789` measurement)
+
+`scripts/eval_longmemeval/verify_seed789.py` (harness copy: `E:\lme_harness\verify_seed789.py`) re-reads the **expected values from this protocol**, not from the sample file:
+
+- the SHA-256 of `sub_seed789_clean.json` is `a67138d5fdeb3be387e0286a327d3b1e1aa76b37333802e415fceb0d772404dd` — **identical** to the hash recorded in section 6 before the run;
+- all 50 question ids match the pre-registered per-category lists, 10 per category in 5 categories, no unexpected category;
+- both the engine run and the FAISS reference cover exactly those 50 ids.
+
+Verdict: **OK** — the validation sample is the one that was registered before the run.
+

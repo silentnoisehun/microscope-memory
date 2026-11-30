@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-30
+
+### Fixed
+
+- **A query token that does not occur in the corpus no longer takes the largest
+  IDF weight and dilutes the lexical score.** `token_df` returned `0` for an
+  absent token and the raw BM25-style weight for `df = 0` is the maximum of the
+  whole vector, while `token_similarity` can only match exactly or through a
+  5+ character common prefix. The absent token therefore contributed nothing
+  to the numerator of the coverage but still took a large share of the
+  denominator, which flattened the lexical signal and handed the ranking over
+  to the spatial and temporal terms. Absent tokens now carry weight `0`.
+- **`token_df` is a document frequency again.** For tokens of 5+ characters it
+  returned the maximum posting length across every corpus word sharing the
+  5-character prefix, so a rare entity was weighted as if it were common
+  (measured on a real index: 336 of 2,252 words, 14.9%, had an inflated `df`).
+  The exact corpus word is looked up first; the prefix family is only the
+  fallback for tokens that can still prefix-match.
+- **The query-token filter counts characters, not bytes.** A 2-character
+  Hungarian token such as `aő` is 3 bytes in UTF-8, passed the byte filter,
+  could never match a corpus word, and still took a large share of the IDF
+  denominator.
+
+The IDF weights are normalised to mean `1.0` over the tokens that carry
+evidence and clamped to `[0.2, 3.0]`, so the lexical score keeps the scale and
+the weight it has in the hybrid sum.
+
+### Changed
+
+- The fusion constants are environment-overridable (`MICROSCOPE_SEM_W`,
+  `MICROSCOPE_COS_W`, `MICROSCOPE_LEX_TRUST_MIN`, `MICROSCOPE_IDF`) with the
+  `v1.4.9` values as their compiled defaults, so a fusion change can be
+  re-measured without a rebuild.
+- The evaluation harness gained `run_engine_parallel.py` and
+  `run_faiss_parallel.py`. The measurement is unchanged — same index build,
+  same `recall` call, same `score.py` — but the per-question embed build now
+  runs on several questions at a time, which takes the full 500-question run
+  from about four hours to well under one on a 12-core machine.
+
+### Added
+
+- **A pure-cosine rerank over the top-N hybrid hits** (`MICROSCOPE_COS_RERANK`
+  for the depth N, `MICROSCOPE_COS_RERANK_W` for the share of the cosine
+  signal). The RRF fusion is rank-based, so it throws away the raw cosine
+  margin between two hits; this block restores that margin for the head of the
+  list. Inside the top-N block the hybrid distance and the raw cosine are
+  min-max normalised, the blended score is `(1 - w) * hybrid + w * cosine`, and
+  the result is mapped back into the block's own distance range, so only the
+  order *inside* the block changes. A hit without cosine evidence keeps its
+  hybrid score. The block runs before the D0-D2 summary penalty, so a reranked
+  summary node cannot climb back into the top-10. The compiled default is
+  **off** (N = 0): on the 60-question development sample every one of the seven
+  measured configurations was **worse** than the rerank-off control on ALL
+  NDCG@10 (48.2-48.6 vs 48.7), so the pre-registered decision rule rejected
+  all of them. The pure cosine order wins `single-session-user` (70.6 -> 76.3)
+  and loses `temporal-reasoning` (29.8 -> 23.1) and `knowledge-update`
+  (46.7 -> 45.7). The code stays as an environment-overridable, tested knob;
+  the measurement is in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
+- Unit tests for the document frequency, the IDF weights (absent token -> `0`,
+  mean -> `1`, rare word above common word), the weighted lexical score
+  (uniform weights must reproduce the unweighted score exactly) and the
+  character-count token filter.
+- Unit tests for the rerank blend: a pure cosine rerank orders by the cosine,
+  a hit without a cosine keeps its hybrid score, and a zero-weight rerank is the
+  identity.
+
 ## [1.4.3] - 2026-11-23
 
 ### Fixed

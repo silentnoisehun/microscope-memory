@@ -19,7 +19,10 @@ impl RelevanceQuery {
         let mut tokens = Vec::new();
         for token in normalized
             .split_whitespace()
-            .filter(|token| token.len() > 2)
+            // Character count, not byte count: a 2-character Hungarian token
+            // is 3 bytes in UTF-8 and would pass a byte filter, then never
+            // match anything while still weighting the IDF denominator.
+            .filter(|token| token.chars().count() > 2)
         {
             if !tokens.iter().any(|existing| existing == token) {
                 tokens.push(token.to_string());
@@ -44,6 +47,20 @@ impl RelevanceQuery {
     /// helps inflected English and Hungarian words without allowing short,
     /// noisy fragments to dominate.  Contiguous phrase matches break ties.
     pub fn lexical_score(&self, text: &str) -> f32 {
+        self.score_with_weights(text, None)
+    }
+
+    /// IDF-weighted lexical relevance in `[0, 1]`.
+    /// Falls back to uniform weights when `weights.len() != self.tokens.len()`.
+    pub fn lexical_score_weighted(&self, text: &str, weights: &[f32]) -> f32 {
+        if weights.len() == self.tokens.len() {
+            self.score_with_weights(text, Some(weights))
+        } else {
+            self.score_with_weights(text, None)
+        }
+    }
+
+    fn score_with_weights(&self, text: &str, weights: Option<&[f32]>) -> f32 {
         if self.tokens.is_empty() {
             return 0.0;
         }
@@ -53,36 +70,27 @@ impl RelevanceQuery {
             return 0.0;
         }
 
-        // The word list is built once per block, not once per query token.
-        //
-        // The original was `for query_token { text.split(..).map(similarity)
-        // .fold(max) }`, which re-walked and re-split the whole block for every
-        // query token. Blocks hold a whole document (16 KiB after the
-        // BLOCK_DATA_SIZE change) and the lexical prefilter admits ~4,300 of
-        // them, so an 8-token query spent its time re-tokenising 69 MB of text
-        // eight times over: roughly 86 million `token_similarity` calls and
-        // eight full scans per block.
-        //
-        // Tokenising once and then folding the query tokens over the same words
-        // visits exactly the same (query_token, word) pairs in the same order,
-        // so the maximum per token is unchanged. `split_once_per_block` is
-        // asserted against the original formulation in the tests below rather
-        // than assumed.
         let words: Vec<&str> = lowercase_text
             .split(|ch: char| !ch.is_alphanumeric())
             .filter(|token| !token.is_empty())
             .collect();
 
         let mut matched = 0.0f32;
-        for query_token in &self.tokens {
+        let mut total_w = 0.0f32;
+        for (idx, query_token) in self.tokens.iter().enumerate() {
+            let w = weights.map(|ws| ws[idx].max(0.0)).unwrap_or(1.0);
             let best = words
                 .iter()
                 .map(|text_token| token_similarity(query_token, text_token))
                 .fold(0.0f32, f32::max);
-            matched += best;
+            matched += best * w;
+            total_w += w;
         }
 
-        let coverage = matched / self.tokens.len() as f32;
+        if total_w <= 0.0 {
+            return 0.0;
+        }
+        let coverage = matched / total_w;
         let phrase =
             (!self.normalized.is_empty() && lowercase_text.contains(&self.normalized)) as u8 as f32;
         (coverage * 0.95 + phrase * 0.05).clamp(0.0, 1.0)
@@ -280,6 +288,83 @@ mod tests {
     #[test]
     fn boosts_preserve_existing_order() {
         assert!(apply_boost(0.2, 0.5) < apply_boost(0.4, 0.5));
+    }
+
+    #[test]
+    fn uniform_weights_reproduce_the_unweighted_score() {
+        // The IDF path is only allowed to change the score when the weights
+        // actually differ.  With uniform weights the weighted score must be
+        // bit-for-bit the unweighted one, otherwise "IDF off" stops being a
+        // control and the A/B comparison measures the rewrite, not the idea.
+        let texts = [
+            "the user has a cat named Bella",
+            "transactional rebuild uses a rollback snapshot",
+            "unrelated gardening tools",
+            "",
+        ];
+        let queries = [
+            "cat",
+            "rebuild rollback",
+            "the user cat named bella",
+            "gardening",
+        ];
+        for q in &queries {
+            let query = RelevanceQuery::new(q);
+            let uniform = vec![1.0f32; query.tokens.len()];
+            for t in &texts {
+                let weighted = query.lexical_score_weighted(t, &uniform);
+                let plain = query.lexical_score(t);
+                assert_eq!(
+                    weighted, plain,
+                    "query {q:?} text {t:?}: weighted {weighted} != unweighted {plain}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_weight_token_contributes_nothing() {
+        // A token that does not occur in the corpus carries no evidence, so it
+        // must not enter the coverage denominator either.  If it did, the
+        // coverage of every block would be divided by a larger number and the
+        // lexical signal would flatten towards the spatial/temporal terms.
+        //
+        // The reference is the same query with the absent token *removed*, not
+        // the uniform weights: a uniform weight is the claim that the absent
+        // token carries evidence, and it must still dilute the coverage.
+        // "catalogue" matches the corpus word "catalog" through the 5-character
+        // prefix rule, but it is not a substring of the text, so the phrase
+        // bonus is 0 in both variants and the comparison stays exact.
+        let text = "the user has a catalog named Bella";
+        let query = RelevanceQuery::new("catalogue gardening");
+        let zero_weighted = query.lexical_score_weighted(text, &[1.0, 0.0]);
+        let short = RelevanceQuery::new("catalogue");
+        let short_score = short.lexical_score_weighted(text, &[1.0]);
+        assert!(
+            (zero_weighted - short_score).abs() < 1e-6,
+            "a zero-weight token changed the score: {zero_weighted} vs {short_score}"
+        );
+        // Uniform weights do dilute the coverage: the absent token takes a
+        // share of the denominator and lowers the score.
+        let uniform = query.lexical_score_weighted(text, &[1.0, 1.0]);
+        assert!(
+            uniform < zero_weighted,
+            "uniform weights must dilute the coverage: {uniform} vs {zero_weighted}"
+        );
+    }
+
+    #[test]
+    fn two_character_tokens_are_dropped_by_character_count() {
+        // "aő" is 2 characters but 3 bytes in UTF-8.  A byte-length filter let
+        // it through; it can never match a corpus word and used to take a
+        // large share of the IDF denominator on Hungarian queries.
+        let query = RelevanceQuery::new("aő memória");
+        assert!(
+            !query.tokens().iter().any(|t| t == "aő"),
+            "two-character token survived: {:?}",
+            query.tokens()
+        );
+        assert!(query.tokens().iter().any(|t| t == "memória"));
     }
 }
 

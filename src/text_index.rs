@@ -365,6 +365,90 @@ impl TextIndex {
         kept.sort_unstable();
         Some(kept)
     }
+
+    /// Document frequency of `token`.
+    ///
+    /// The exact corpus word is preferred because it is the precise document
+    /// frequency.  A corpus word that merely shares the query token's
+    /// 5-character prefix can still match it (`token_similarity` accepts a
+    /// common prefix of at least 5 characters, scaled by `0.72`), so for
+    /// tokens of 5+ characters the prefix family is the fallback when the
+    /// exact word is absent.  Tokens shorter than 5 characters can only ever
+    /// match exactly, so a miss there means "not in the corpus at all".
+    pub fn token_df(&self, token: &str) -> usize {
+        let chars: Vec<char> = token.chars().collect();
+        if chars.len() < 3 {
+            return 0;
+        }
+        if let Some(i) = self.find_word(token) {
+            if let Some(e) = self.entry(i) {
+                return e.posting_len;
+            }
+        }
+        if chars.len() < 5 {
+            return 0;
+        }
+        let prefix: String = chars[..5].iter().collect();
+        let (lo, hi) = self.range_words_starting_with(&prefix);
+        let mut df = 0usize;
+        for i in lo..hi {
+            if let Some(e) = self.entry(i) {
+                df = df.max(e.posting_len);
+            }
+        }
+        df
+    }
+
+    /// IDF weights for the query tokens.
+    ///
+    /// Weight per token: `ln(1 + (N - df + 0.5) / (df + 0.5))`, floored at
+    /// `0.05`, then normalised so that the tokens carrying evidence average
+    /// weight `1.0` and clamped to `[0.2, 3.0]`.
+    ///
+    /// Two properties decide whether this helps or hurts ranking:
+    ///
+    /// * A token that does not occur in the corpus carries **no evidence**.
+    ///   `token_similarity` returns `1.0` only for an exact hit, a scaled
+    ///   prefix match for a 5+ character common prefix, and `0.0` otherwise,
+    ///   so an absent token contributes nothing to the numerator of the
+    ///   coverage.  Giving it a *large* weight (the raw IDF of `df = 0` is the
+    ///   maximum) would still inflate the denominator, shrinking the spread
+    ///   between candidates and handing the ranking over to the spatial and
+    ///   temporal terms.  Absent tokens therefore get weight `0`.
+    /// * Normalising to a mean of `1.0` keeps the lexical score on the same
+    ///   scale as the unweighted score it replaces, so it keeps the same
+    ///   weight in the hybrid sum; the clamp stops a single rare token from
+    ///   taking over the coverage.
+    pub fn idf_weights(&self, tokens: &[String]) -> Vec<f32> {
+        const MIN_WEIGHT: f32 = 0.2;
+        const MAX_WEIGHT: f32 = 3.0;
+        let n = self.block_count.max(1) as f64;
+        let raw: Vec<f32> = tokens
+            .iter()
+            .map(|t| {
+                let df = self.token_df(t);
+                if df == 0 {
+                    return 0.0;
+                }
+                let df = df.min(self.block_count).max(1) as f64;
+                (((n - df + 0.5) / (df + 0.5) + 1.0).ln() as f32).max(0.05)
+            })
+            .collect();
+        let evidence: Vec<f32> = raw.iter().copied().filter(|w| *w > 0.0).collect();
+        if evidence.is_empty() {
+            return vec![0.0; tokens.len()];
+        }
+        let mean = evidence.iter().sum::<f32>() / evidence.len() as f32;
+        raw.iter()
+            .map(|w| {
+                if *w <= 0.0 {
+                    0.0
+                } else {
+                    (w / mean).clamp(MIN_WEIGHT, MAX_WEIGHT)
+                }
+            })
+            .collect()
+    }
 }
 
 fn u32_at(data: &[u8], off: usize) -> Option<u32> {
@@ -631,5 +715,109 @@ mod tests {
         // Common word hits all blocks.
         let c = idx.candidates_substring("common").unwrap();
         assert_eq!(c.len(), 50_000);
+    }
+
+    #[test]
+    fn token_df_counts_the_blocks_a_word_actually_occurs_in() {
+        let texts = [
+            "the user has a cat named bella",
+            "cats and dogs are both common pets",
+            "gastric bypass treats type two diabetes",
+            "diabetes mellitus is a chronic disease",
+            "bypass surgery has risks",
+            "unrelated text about gardening tools",
+        ];
+        let (_dir, idx) = build_from(&texts);
+        assert_eq!(idx.token_df("cat"), 1);
+        assert_eq!(idx.token_df("bypass"), 2);
+        assert_eq!(idx.token_df("diabetes"), 2);
+        // A word that is not in the corpus has no document frequency at all.
+        assert_eq!(idx.token_df("zebra"), 0);
+        // Shorter than three characters can never match anything.
+        assert_eq!(idx.token_df("of"), 0);
+    }
+
+    #[test]
+    fn token_df_prefers_the_exact_word_over_its_prefix_family() {
+        // "memory" occurs in one block, but "memorial" occurs in three.  The
+        // old implementation took the maximum posting length across every
+        // word sharing the 5-character prefix, so "memory" was weighted as if
+        // it occurred in three blocks -- the opposite of what rare-entity
+        // weighting is supposed to do.
+        let texts = [
+            "memory usage notes",
+            "memorial stone notes",
+            "memorial plaque notes",
+            "memorial garden notes",
+        ];
+        let (_dir, idx) = build_from(&texts);
+        assert_eq!(idx.token_df("memory"), 1);
+        // A token that is not a corpus word falls back to its prefix family.
+        // The family is approximated by its largest member: the exact word is
+        // what carries the precise frequency, and the fallback only has to be
+        // good enough to order the weight of an approximate match.
+        assert_eq!(idx.token_df("memor"), 3);
+        // A prefix that no corpus word starts with has no evidence either.
+        assert_eq!(idx.token_df("zzzzz"), 0);
+    }
+
+    #[test]
+    fn idf_weights_are_zero_for_tokens_without_evidence() {
+        let texts = [
+            "the user has a cat named bella",
+            "cats and dogs are both common pets",
+            "gastric bypass treats type two diabetes",
+            "unrelated text about gardening tools",
+        ];
+        let (_dir, idx) = build_from(&texts);
+        let tokens: Vec<String> = vec![
+            "cat".into(),
+            "bypass".into(),
+            "zebra".into(),
+            "quokka".into(),
+        ];
+        let weights = idx.idf_weights(&tokens);
+        assert_eq!(weights.len(), tokens.len());
+        // The two absent tokens carry no evidence, so they must not take a
+        // share of the denominator (that would flatten the lexical signal).
+        assert_eq!(weights[2], 0.0, "absent token must have weight 0");
+        assert_eq!(weights[3], 0.0, "absent token must have weight 0");
+        // Present tokens keep a positive weight.
+        assert!(weights[0] > 0.0);
+        assert!(weights[1] > 0.0);
+    }
+
+    #[test]
+    fn idf_weights_are_normalised_to_mean_one_over_evidence_tokens() {
+        // Normalising keeps the lexical score on the same scale as the
+        // unweighted score it replaces, so the lexical channel keeps its
+        // weight in the hybrid sum.
+        let texts = [
+            "the user has a cat named bella",
+            "cats and dogs are both common pets",
+            "gastric bypass treats type two diabetes",
+            "diabetes mellitus is a chronic disease",
+            "bypass surgery has risks",
+            "unrelated text about gardening tools",
+        ];
+        let (_dir, idx) = build_from(&texts);
+        let tokens: Vec<String> = vec!["cat".into(), "bypass".into(), "diabetes".into()];
+        let weights = idx.idf_weights(&tokens);
+        let mean = weights.iter().sum::<f32>() / weights.len() as f32;
+        assert!(
+            (mean - 1.0).abs() < 1e-5,
+            "weights must average 1.0, got {mean} from {weights:?}"
+        );
+        // A rarer word must not be worth less than a common one.
+        assert!(weights[0] > weights[2], "cat must outweigh diabetes: {weights:?}");
+    }
+
+    #[test]
+    fn idf_weights_are_all_zero_when_no_token_occurs() {
+        let texts = ["the user has a cat named bella", "unrelated text"];
+        let (_dir, idx) = build_from(&texts);
+        let tokens: Vec<String> = vec!["zebra".into(), "quokka".into()];
+        let weights = idx.idf_weights(&tokens);
+        assert!(weights.iter().all(|w| *w == 0.0));
     }
 }

@@ -40,10 +40,15 @@ Expected output (60-question pilot, seed=42):
 ALL (n=60) | NDCG@10: ~54.x vs ~51.x | ...
 ```
 
-For the full 500-question run (takes ~3-4 hours on a modern CPU):
+For the full 500-question run (about an hour with 4 workers):
 ```bash
 bash scripts/eval_longmemeval/reproduce.sh --full
 ```
+
+Set `WORKERS` to change the concurrency (default `4`). The per-question embed
+build is the bottleneck; running the questions in parallel does not change a
+single measured number — the same index build, the same `recall` call, the same
+`score.py` — it only changes the order in which the questions are processed.
 
 ---
 
@@ -94,26 +99,31 @@ cargo build --release --locked --features embeddings --bin microscope-mem
 python scripts/eval_longmemeval/make_sub.py longmemeval_s_cleaned.json sub60.json
 
 # Run Microscope engine
-python scripts/eval_longmemeval/run_engine.py sub60.json eng60.json \
-  --bin ./microscope-mem  # or ./target/release/microscope-mem
+python scripts/eval_longmemeval/run_engine_parallel.py sub60.json eng60.json \
+  --bin ./microscope-mem --workers 4  # or ./target/release/microscope-mem
 
 # Run FAISS baseline
-python scripts/eval_longmemeval/run_faiss.py sub60.json fa60.json
+python scripts/eval_longmemeval/run_faiss_parallel.py sub60.json fa60.json --workers 4
 
 # Score
 python scripts/eval_longmemeval/score.py eng60.json fa60.json
 ```
 
+`run_engine.py` and `run_faiss.py` (the serial versions) are kept and produce
+exactly the same output; the `*_parallel.py` variants only change how many
+questions are in flight at once.
+
 ### 5. Full 500-question run
 
 ```bash
-python scripts/eval_longmemeval/run_engine.py longmemeval_s_cleaned.json eng500.json \
-  --bin ./microscope-mem
-python scripts/eval_longmemeval/run_faiss.py longmemeval_s_cleaned.json fa500.json
+python scripts/eval_longmemeval/run_engine_parallel.py longmemeval_s_cleaned.json eng500.json \
+  --bin ./microscope-mem --workers 4
+python scripts/eval_longmemeval/run_faiss_parallel.py longmemeval_s_cleaned.json fa500.json --workers 4
 python scripts/eval_longmemeval/score.py eng500.json fa500.json
 ```
 
-> **Note:** The full run takes ~3-4 hours. `run_engine.py` saves after every question — safe to interrupt and resume.
+> **Note:** The full run takes about an hour with 4 workers. The runner saves after
+> every question — safe to interrupt and resume.
 
 ---
 
@@ -122,8 +132,10 @@ python scripts/eval_longmemeval/score.py eng500.json fa500.json
 | Script | Purpose |
 |---|---|
 | `make_sub.py` | Sample N questions per type from the full dataset |
-| `run_engine.py` | Run `microscope-mem` on every question, save JSON results |
-| `run_faiss.py` | Run FAISS `IndexFlatIP` baseline |
+| `run_engine.py` | Run `microscope-mem` on every question, save JSON results (serial) |
+| `run_engine_parallel.py` | Same measurement, several questions in flight (the one the reproduce scripts use) |
+| `run_faiss.py` | Run FAISS `IndexFlatIP` baseline (serial) |
+| `run_faiss_parallel.py` | Same baseline, parallel |
 | `score.py` | Compute NDCG@10, T_R@1/3/5/10, S_any@10 by category |
 
 ---

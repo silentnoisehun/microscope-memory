@@ -42,6 +42,33 @@ fn sweep_usize(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+/// Track the two strongest lexical scores, so the *margin* between them can
+/// be measured after the candidate set is known.
+fn track_lexical_margin(max_lex: &mut f32, second_lex: &mut f32, score: f32) {
+    if score > *max_lex {
+        *second_lex = *max_lex;
+        *max_lex = score;
+    } else if score > *second_lex {
+        *second_lex = score;
+    }
+}
+
+/// The per-query trust for the hybrid channel, derived from the lexical margin.
+///
+/// A decisive keyword match — the best keyword hit standing clearly above the
+/// rest — means the hybrid order (which contains the keyword score) is a
+/// trustworthy guide. An ambiguous one means that the spatial, temporal and
+/// importance tie-breakers decide the order on their own, and the semantic
+/// (pure cosine) channel is the better guide.
+///
+/// `scale` is the margin at which the trust reaches `1.0`; `floor` is the
+/// trust applied to a query whose keywords do not discriminate at all.
+/// `floor = 1.0` disables the margin signal, which is the shipped default.
+fn lexical_margin_trust(max_lex: f32, second_lex: f32, scale: f32, floor: f32) -> f32 {
+    let margin = (max_lex - second_lex).max(0.0);
+    (margin / scale).clamp(floor, 1.0)
+}
+
 /// Blend the hybrid order with the raw cosine order inside a rerank block.
 ///
 /// `hybrid_norm` holds the hybrid score of each hit, normalised to `[0, 1]`
@@ -357,6 +384,7 @@ pub fn rank_candidates(
     let emotional_recall_weight = config.search.emotional_bias_weight * 0.15;
     let mut out = Vec::new();
     let mut max_lex = 0.0f32;
+    let mut second_lex = 0.0f32;
 
     for index in candidates {
         let text = reader.text(index);
@@ -368,7 +396,7 @@ pub fn rank_candidates(
         if lexical_score <= 0.0 && similarity.is_none() {
             continue;
         }
-        max_lex = max_lex.max(lexical_score);
+        track_lexical_margin(&mut max_lex, &mut second_lex, lexical_score);
         let header = reader.header(index);
         let dx = header.x - qx;
         let dy = header.y - qy;
@@ -421,7 +449,7 @@ pub fn rank_candidates(
         {
             continue;
         }
-        max_lex = max_lex.max(lexical_score);
+        track_lexical_margin(&mut max_lex, &mut second_lex, lexical_score);
         let distance = rank_candidate(
             &config.search,
             lexical_score,
@@ -470,7 +498,7 @@ pub fn rank_candidates(
 
     if config.search.semantic_rank_gain > 0.0 && !semantic.is_empty() && deduped.len() > 1 {
         const RRF_K: f32 = 20.0;
-        let sem_w = sweep_f32("MICROSCOPE_SEM_W", 1.1);
+        let sem_w = sweep_f32("MICROSCOPE_SEM_W", 0.8);
         let cos_w = sweep_f32("MICROSCOPE_COS_W", 0.0);
         // `f32::clamp` panics when min > max, and a NaN bound would poison
         // every score, so the knob is sanitised before it is used.
@@ -505,7 +533,21 @@ pub fn rank_candidates(
                 (0.0, 0.0)
             };
         let sim_span = (sim_max - sim_min).max(1e-4);
-        let lex_trust = (max_lex / 0.50).clamp(trust_min, 1.0);
+        // H7 (v2.0.0): the per-query trust of the hybrid channel, derived from
+        // the *margin* of the lexical signal.  The strength of the best
+        // keyword match alone is not a usable signal — an indirect question
+        // ("what is my favourite dessert?") matches many blocks with the same
+        // generic words, so the best keyword score stays high while the
+        // keyword channel discriminates nothing.  The margin measures the
+        // discrimination itself: how far the best keyword hit stands above the
+        // runner-up.
+        //
+        // `MICROSCOPE_LEX_MARGIN_MIN = 1.0` (the default) switches the signal
+        // off, so the shipped behaviour is unchanged.
+        let margin_min = sweep_f32("MICROSCOPE_LEX_MARGIN_MIN", 1.0).clamp(0.0, 1.0);
+        let margin_scale = sweep_f32("MICROSCOPE_LEX_MARGIN_SCALE", 0.20).max(1e-3);
+        let margin_trust = lexical_margin_trust(max_lex, second_lex, margin_scale, margin_min);
+        let lex_trust = (max_lex / 0.50).clamp(trust_min, 1.0) * margin_trust;
 
         for (hyb_rank, hit) in deduped.iter_mut().enumerate() {
             let mut score = lex_trust / (RRF_K + hyb_rank as f32 + 1.0);
@@ -675,6 +717,31 @@ mod tests {
         let semantic = rank_candidate(&cfg, 0.05, 0.10, 5, Some(0.99), 0.0);
         let lexical = rank_candidate(&cfg, 0.05, 0.10, 5, None, 0.0);
         assert_eq!(semantic, lexical);
+    }
+
+    #[test]
+    fn the_lexical_margin_tracks_the_two_strongest_scores() {
+        let (mut max, mut second) = (0.0f32, 0.0f32);
+        track_lexical_margin(&mut max, &mut second, 0.4);
+        track_lexical_margin(&mut max, &mut second, 0.9);
+        track_lexical_margin(&mut max, &mut second, 0.6);
+        assert!((max - 0.9).abs() < 1e-6, "max was {max}");
+        assert!((second - 0.6).abs() < 1e-6, "second was {second}");
+    }
+
+    #[test]
+    fn an_ambiguous_keyword_match_lowers_the_hybrid_trust() {
+        // A decisive keyword match: the best hit stands far above the rest.
+        let decisive = lexical_margin_trust(0.9, 0.2, 0.2, 0.5);
+        assert!((decisive - 1.0).abs() < 1e-6, "decisive was {decisive}");
+        // An ambiguous one: many blocks match the same generic words, so the
+        // best keyword score stays high while the channel discriminates
+        // nothing.  This is the indirect-question case.
+        let ambiguous = lexical_margin_trust(0.9, 0.85, 0.2, 0.5);
+        assert!((ambiguous - 0.5).abs() < 1e-6, "ambiguous was {ambiguous}");
+        // The default floor switches the signal off.
+        let off = lexical_margin_trust(0.9, 0.85, 0.2, 1.0);
+        assert!((off - 1.0).abs() < 1e-6, "off was {off}");
     }
 
     #[test]

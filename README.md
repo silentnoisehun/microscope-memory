@@ -21,19 +21,21 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 
 ## 🏆 Retrieval Benchmark
 
-**LongMemEval-S · v1.4.9 · 500 questions (`n=470` non-abstention) · zero LLM · `all-MiniLM-L6-v2`**
+**LongMemEval-S · v2.0.0 · 500 questions (`n=470` non-abstention) · zero LLM · `all-MiniLM-L6-v2`**
 
-| Category | Microscope v1.4.9 NDCG@10 | FAISS NDCG@10 | Δ NDCG@10 | T_R@10 (Microscope vs FAISS) |
+| Category | Microscope v2.0.0 NDCG@10 | FAISS NDCG@10 | Δ NDCG@10 | T_R@10 (Microscope vs FAISS) |
 |---|---:|---:|---:|---:|
-| **ALL** | 52.0 | **52.2** | -0.2 | **75.4%** vs 72.7% (+2.7%) |
-| knowledge-update | **57.5** | 55.3 | +2.2 | **89.1%** vs 84.3% |
-| multi-session | 43.5 | **44.2** | -0.7 | **62.8%** vs 60.8% |
-| single-session-assistant | **74.3** | 71.1 | +3.2 | **98.2%** vs **98.2%** |
-| single-session-preference | 45.5 | **52.7** | -7.2 | **71.1%** vs 66.7% |
-| single-session-user | **67.5** | 65.4 | +2.1 | **92.2%** vs 89.8% |
-| temporal-reasoning | 40.7 | **43.0** | -2.3 | **62.1%** vs 59.1% |
+| **ALL** | **53.7** | 52.2 | +1.5 | **77.1%** vs 72.7% (+4.4%) |
+| knowledge-update | **58.9** | 55.3 | +3.6 | **91.2%** vs 84.3% (+6.9%) |
+| multi-session | 44.2 | 44.2 | +0.0 | **63.9%** vs 60.8% (+3.1%) |
+| single-session-assistant | **76.7** | 71.1 | +5.6 | 96.4% vs **98.2%** (-1.8%) |
+| single-session-preference | 42.3 | **52.7** | -10.3 | 66.7% vs 66.7% (+0.0%) |
+| single-session-user | **72.4** | 65.4 | +7.0 | **96.9%** vs 89.8% (+7.0%) |
+| temporal-reasoning | 42.8 | **43.0** | -0.2 | **65.7%** vs 59.1% (+6.6%) |
 
-> Zero LLM calls. Same `all-MiniLM-L6-v2` embeddings on both sides. Bold marks the leader in each comparison. Full protocol & raw data (including `v1.4.8` at **53.2** vs 52.2 NDCG@10): [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md) · [Reproducible harness](#one-click-reproduce)
+> Zero LLM calls. Same `all-MiniLM-L6-v2` embeddings on both sides. Bold marks the leader in each comparison. The numbers are generated from the same run that writes [`scripts/eval_longmemeval/published_results.json`](scripts/eval_longmemeval/published_results.json), so the table and the reproduction check cannot drift apart. One click to reproduce, with the dataset and the binary hash-verified and the result checked: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md) · [Reproducible harness](#one-click-reproduce)
+
+**The 60-question pilot** (the first ten questions per category of the same file — the default of the one-click script) is the same measurement on a subset: **NDCG@10 53.1 vs FAISS 51.4 (+1.7)**, turn recall@10 **77.8%** vs 72.2% (+5.6%).
 
 
 ---
@@ -227,7 +229,15 @@ git clone https://github.com/silentnoisehun/microscope-memory; cd microscope-mem
 .\scripts\eval_longmemeval\reproduce.ps1
 ```
 
-Downloads dataset + binary, runs engine + FAISS, prints score table. Full 500q: add `--full` / `-Full`. See [`scripts/eval_longmemeval/README.md`](scripts/eval_longmemeval/README.md) for manual step-by-step.
+Downloads the dataset + the released binary, runs engine + FAISS, prints the score table. Full 500q: add `--full` / `-Full`.
+
+**The run is checked, not just printed.** The script
+
+1. verifies the dataset against its published SHA-256 (`d6f21ea9…`) — a different dataset means a different measurement, so the check is fatal;
+2. verifies the downloaded binary against the release's `SHA256SUMS` — so you know you are running the artifact this table was measured with;
+3. compares the fresh run with the published table in [`scripts/eval_longmemeval/published_results.json`](scripts/eval_longmemeval/published_results.json) and ends with **`REPRODUCED`** or **`MISMATCH`** (and a non-zero exit code).
+
+The 60-question pilot is the first ten questions per category of the same 500-question file, so the pilot and the full run are two views of one measurement — the pilot numbers are the full-run numbers restricted to those sixty questions. See [`scripts/eval_longmemeval/README.md`](scripts/eval_longmemeval/README.md) for the manual step-by-step.
 
 ### Retrieval quality: LongMemEval-S, 60-question pilot
 
@@ -257,8 +267,11 @@ Session level (a looser metric): `recall_any@10` is 98.3 for both; `recall_any@1
 - The full 500-question confirmation runs (`v1.4.7`–`v1.4.9`) are now complete and logged below and in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
 - **A single 60-question sample is not a claim.** The `v1.4.9` win on the pre-registered unseen `seed=123` sample (`+5.5`) did **not** reproduce on a second pre-registered unseen sample: on `seed=456` the same released binary scores **48.3** vs FAISS **53.1**. The full-set number is the one to judge the engine by.
 - **The `seed=456` development sample is hard for every engine version** (48.3 for `v1.4.9`, 48.4 for the first `v2.0.0` candidate, 48.7 for the release candidate), which is why it is used for tuning only and no published number comes from it.
+- **The `v2.0.0` release run on the full 500-question set: ALL NDCG@10 53.7 vs FAISS 52.2 (+1.5)**, turn recall@10 **77.1%** vs 72.7% (**+4.4%**) — ahead in four of the six categories (`single-session-user` +7.0, `single-session-assistant` +5.6, `knowledge-update` +3.6), level on `multi-session`, and behind on `temporal-reasoning` (-0.2) and `single-session-preference` (**-10.3**). The preference category is the honest weak spot: the fusion recalibration trades it for the rest of the set, and there is no unseen preference question left to check it on (all 30 were consumed by the earlier development samples). The previous releases on the same set: `v1.4.9` 52.0 (-0.2), `v1.4.8` 53.2 (+1.0).
 - **The `v2.0.0` release candidate wins on the fresh pre-registered unseen `seed=789` sample** (50 questions, never used for tuning, SHA-256 `a67138d5…` registered in the protocol before the run): ALL NDCG@10 **63.0** vs FAISS **61.6** (`+1.4`); turn recall@10 **90.3%** vs 86.0% (`+4.3`); ahead in 4 of the 5 measured categories (`multi-session` +3.9, `single-session-user` +2.7, `single-session-assistant` +0.7, `knowledge-update` +0.1) and level on `temporal-reasoning` (-0.1). `single-session-preference` is **not measured**: all 30 preference questions in the dataset were consumed by the earlier development samples, so there is no unseen preference question left to report. The sample file's SHA-256 and all 50 question ids were re-verified against the protocol after the run.
+- **The fusion weight was recalibrated and the recalibration is published with its caveats.** The `v1.4.9` shape (`SEM_W = 1.1`) was adopted from a *simulation* that predicted 53.9 ALL NDCG@10 while the real 500-question run of the same change scored 52.0 — the simulation and the measurement disagreed by 1.9 points, and the shape was never re-measured with the corrected lexical weighting. On the **265-question development sample** (every question ever used for tuning; the `seed=789` sample excluded) `SEM_W = 0.8` beats the previous default by **+1.82 NDCG@10** (paired SE 0.65, t = 2.81) and **+1.4 turn recall@10**. On the fresh unseen 50-question sample the same change is **not distinguishable** (−0.49, paired SE 1.47, t = −0.33; 10 questions better, 9 worse, 31 equal) and it still beats the baseline there (+1.0 NDCG@10, +3.7 turn recall@10). The direction is supported by a third, independent measurement: this repository's earlier full 500-question run of the `v1.4.8` shape (`SEM_W = 0.6`) scored **53.2 vs FAISS 52.2**. The decision, the rule that produced it and the contradicting point estimate are all in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
 - **The `v2.0.0` cosine-rerank experiment (H5) did not work and ships switched off.** Seven configurations were measured on the paired 60-question development sample; every one of them was *worse* than the rerank-off control on ALL NDCG@10 (48.2–48.6 vs 48.7), so the pre-registered decision rule rejected all of them. The pure cosine order does win `single-session-user` (70.6 → 76.3) but loses `temporal-reasoning` (29.8 → 23.1) and `knowledge-update` (46.7 → 45.7): the hybrid's spatial and temporal signals carry those categories. The code stays as an environment-overridable, tested knob (`MICROSCOPE_COS_RERANK`, default **off**); the measurement is in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
+- **The per-query hybrid trust (H7) was implemented, measured and rejected.** The engine's candidate set is better than the baseline (the gold turn is inside the top-10 on 410 questions against FAISS's 402) and the whole loss is in the *position* of that gold turn, concentrated in `single-session-preference` (3.27 against 1.86) and `temporal-reasoning` (3.20 against 2.85). The fix — trusting the hybrid channel less when the keyword match does not discriminate — does exactly what it was designed to do on that category (the preference candidate set recovers from 54.5% to 63.6%), but on its own it *loses* 0.32–1.22 points on the 265-question development sample, and on top of the recalibrated fusion its added value (+0.20) is inside the noise. It therefore stays in the library as a tested, environment-overridable knob with its default **off**.
 - These are retrieval numbers. They are not answer accuracy and cannot be compared with other systems' accuracy scores.
 - Results after the fixes (`v1.4.6`–`v1.4.8`, local LongMemEval-S runs vs FAISS `IndexFlatIP`):
   - `v1.4.6` (`gain=1.5`): ALL NDCG@10 **54.5** vs FAISS **51.4** (`turn recall@10`: 75.8% vs 72.2%; `single-session-preference`: 43.6 vs 69.1).

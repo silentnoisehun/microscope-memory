@@ -131,12 +131,24 @@ python scripts/eval_longmemeval/score.py eng500.json fa500.json
 
 | Script | Purpose |
 |---|---|
-| `make_sub.py` | Sample N questions per type from the full dataset |
+| `make_sub.py` | Sample N questions per type from the full dataset (deterministic: the first N per category, in file order) |
 | `run_engine.py` | Run `microscope-mem` on every question, save JSON results (serial) |
 | `run_engine_parallel.py` | Same measurement, several questions in flight (the one the reproduce scripts use) |
 | `run_faiss.py` | Run FAISS `IndexFlatIP` baseline (serial) |
 | `run_faiss_parallel.py` | Same baseline, parallel |
 | `score.py` | Compute NDCG@10, T_R@1/3/5/10, S_any@10 by category |
+| `published_results.json` | The published table (the source of truth for the README numbers) |
+| `verify_published.py` | Compare a fresh run with `published_results.json`; prints `REPRODUCED` or `MISMATCH` and exits non-zero on a mismatch |
+
+### The reproducibility contract
+
+The one-click scripts do not only print numbers, they **check** them:
+
+1. the dataset is verified against its published SHA-256 (`d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442`) — a different dataset means a different measurement, so a mismatch is fatal;
+2. the downloaded binary is verified against the release's `SHA256SUMS` — so it is provably the artifact the published table was measured with;
+3. the fresh run is compared with `published_results.json` (the same file the README table is generated from, so they cannot drift apart).
+
+The 60-question pilot is the first ten questions per category of the same 500-question file, so the pilot and the full run are two views of one measurement: the pilot numbers are the full-run numbers restricted to those sixty questions.
 
 ---
 

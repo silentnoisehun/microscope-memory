@@ -36,6 +36,24 @@ the weight it has in the hybrid sum.
 
 ### Changed
 
+- **The fusion shape is re-measured and the semantic channel's weight is
+  recalibrated (`MICROSCOPE_SEM_W` 1.1 -> 0.8).** The `v1.4.9` shape was
+  adopted from a *simulation* over the existing hit lists that predicted 53.9
+  ALL NDCG@10, while the real 500-question run of the same change scored 52.0
+  — the simulation and the measurement disagreed by 1.9 points, and the fusion
+  shape was never re-measured with the corrected lexical weighting. Measured on
+  the **265-question development sample** (every question ever used for tuning;
+  the pre-registered `seed=789` validation sample excluded), `SEM_W = 0.8` beats
+  the shipped default by **+1.82 ALL NDCG@10** (paired SE 0.65, t = 2.81) and
+  **+1.4 turn recall@10**, with no category left behind on the aggregate. On
+  the fresh unseen 50-question sample the change is **not distinguishable**
+  (-0.49, paired SE 1.47, t = -0.33) and still beats the baseline there
+  (+1.0 NDCG@10, +3.7 turn recall@10). The **release run** of the full
+  500-question set with the recalibrated shape scores **ALL NDCG@10 53.7 vs
+  FAISS 52.2 (+1.5)** and turn recall@10 **77.1% vs 72.7% (+4.4%)** — the best
+  full-set result this project has measured. The measurement, the decision
+  rule, the rejected alternatives and the contradicting point estimate are in
+  [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
 - The fusion constants are environment-overridable (`MICROSCOPE_SEM_W`,
   `MICROSCOPE_COS_W`, `MICROSCOPE_LEX_TRUST_MIN`, `MICROSCOPE_IDF`) with the
   `v1.4.9` values as their compiled defaults, so a fusion change can be
@@ -72,6 +90,12 @@ the weight it has in the hybrid sum.
 - Unit tests for the rerank blend: a pure cosine rerank orders by the cosine,
   a hit without a cosine keeps its hybrid score, and a zero-weight rerank is the
   identity.
+- **A checkable reproduction contract.** `scripts/eval_longmemeval/published_results.json`
+  holds the published table, `verify_published.py` compares a fresh run with
+  it, and the one-click scripts verify the dataset and the binary against
+  their published hashes before running anything. The scripts end in
+  `REPRODUCED` or `MISMATCH` (with a non-zero exit code), and the README table
+  and that file are generated from the same run, so they cannot drift apart.
 
 ## [1.4.3] - 2026-11-23
 

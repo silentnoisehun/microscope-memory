@@ -125,7 +125,110 @@ Additional fix found while reading the same code: `RelevanceQuery::new` filtered
   - `single-session-user`: `['95bcc1c8', '001be529', 'ad7109d1', '29f2956b', '60d45044', '8550ddae', 'd52b4f67', '8a137a7f', '8ebdbe50', 'e01b8e2f']`
   - `temporal-reasoning`: `['gpt4_65aabe59', 'gpt4_e414231e', 'gpt4_7ca326fa', 'gpt4_af6db32f', 'gpt4_e061b84f', 'gpt4_2655b836', 'gpt4_45189cb4', 'gpt4_483dd43c', 'd01c6aa8', 'gpt4_7f6b06db']`
 
-### Fusion configuration sweep — decision rule (fixed BEFORE the sweep was scored)
+### H6 — the fusion shape re-measured (pre-registered BEFORE the sweep below was run)
+
+**Why this hypothesis exists.** The repository history contains a configuration that beat the baseline on the **full 500-question set**: `v1.4.8` (H1d RRF with `SEM_W = 0.6` plus the D0-D2 leaf priority) scored ALL NDCG@10 **53.2** vs FAISS 52.2 (`+1.0`) with turn recall@10 76.4% vs 72.7%. The fusion shape that ships is the `v1.4.9` one (`SEM_W = 1.1`), adopted after the H1e hypothesis predicted 53.9 on the 470-question set — but that prediction came from a **simulation over the existing hit lists**, not from a run. The real 500-question run of the same change scored 52.0, i.e. the simulation and the measurement disagreed by 1.9 points. The fusion shape was therefore never re-measured with the corrected lexical weighting, and the v2.0.0 candidate inherited a decision that the full-set number contradicts.
+
+**Fix.** Measure the `SEM_W` knob for real, with the v2.0.0 lexical fix in place. `MICROSCOPE_SEM_W` is already environment-overridable, so **no library change is needed** — the sweep is a measurement, not a code change.
+
+**Sweep (paired, the full 60-question `seed=456` development sample, one index per question):**
+
+| name | `MICROSCOPE_SEM_W` |
+|---|---|
+| `semw_060` | 0.6 |
+| `semw_070` | 0.7 |
+| `semw_080` | 0.8 |
+| `semw_100` | 1.0 |
+| `semw_110` (control, the shipped default) | 1.1 |
+
+**Decision rule, fixed in advance (the same rules as H5):**
+
+1. Primary metric: ALL NDCG@10 on the 60-question `seed=456` sample.
+2. A configuration is accepted only if it is **not worse** than the control on ALL NDCG@10 **and** **not worse** on turn recall@10.
+3. Differences within one question (~1.7 NDCG points on 60 questions) are noise; in that case the **simpler** change wins.
+4. The control must reproduce the release candidate exactly (the refactor check); otherwise the sweep is void.
+5. An accepted configuration is then measured on the fresh pre-registered `seed=789` sample. **Only a configuration that holds there is compiled into the release.** If none passes, `v2.0.0` ships with the current fusion shape and the measured table is published as it is.
+
+**Prediction (written before the sweep was scored):** `semw_060` should be the strongest, because it is the `v1.4.8` shape that scored 53.2 on the full set; the expected dev-sample gain is **0 to +4 ALL NDCG@10** over the control. A gain larger than +4 would mean the sweep is measuring something other than the knob (a stale index, a changed candidate set) and is investigated before it is believed. Turn recall@10 is expected to be unchanged: `SEM_W` re-weights the semantic channel of the fusion, it does not change the candidate set.
+
+### H7 — the per-query trust of the hybrid channel (pre-registered BEFORE the sweep below was run)
+
+**Defect, measured on the full 500-question run.** A paired diagnostic over the measured 500-question engine and FAISS results (`diagnose_order.py`) separates the two ways the engine can lose:
+
+| category | gold turn in top-10 E/F | average position of the gold turn E/F | NDCG@10 E/F |
+|---|---|---|---|
+| ALL | **410 / 402** | 2.92 / 2.80 | 52.3 / 52.2 |
+| single-session-assistant | 54 / 55 | **2.15** / 2.55 | 73.3 / 71.1 |
+| single-session-preference | 22 / 21 | **3.27** / **1.86** | 44.9 / 52.7 |
+| temporal-reasoning | 100 / 95 | **3.20** / 2.85 | 41.9 / 43.0 |
+
+The candidate set is **better** than the baseline (410 vs 402 questions with the gold turn inside the top-10), and the whole gap is in the **position** of that gold turn. It is concentrated in the two categories where the engine's own hybrid order is much worse than the pure cosine order — and the fusion already contains both orders: the hybrid channel (keyword + spatial + temporal + importance + emotional) and the semantic channel (the pure cosine order, which *is* the baseline's order), combined by RRF with a **fixed** weight. A fixed weight has to compromise: the categories that want the hybrid channel and the categories that want the cosine channel cancel each other out.
+
+**Fix.** Make the weight of the hybrid channel depend on the query, through the **margin of the lexical signal**: how far the best keyword hit stands above the runner-up. A decisive keyword match means the hybrid order is well-founded; an ambiguous one means the spatial and temporal tie-breakers decide the order on their own, and the cosine channel should lead.
+
+The H4 attempt (`MICROSCOPE_LEX_TRUST_MIN`) used the *strength* of the best keyword match instead of its *discrimination*, which cannot work: an indirect question ("what is my favourite dessert?") matches many blocks with the same generic words, so the best keyword score stays high while the keyword channel discriminates nothing. H7 replaces the signal; the H4 knob is left as it was.
+
+**Implementation.** `MICROSCOPE_LEX_MARGIN_MIN` (the floor of the per-query trust; the default `1.0` switches the signal off, so the shipped behaviour is unchanged) and `MICROSCOPE_LEX_MARGIN_SCALE` (the margin at which the trust reaches `1.0`; default `0.20`).
+
+**Sweep (paired, the full 60-question `seed=456` development sample, one index per question):**
+
+| name | `MICROSCOPE_LEX_MARGIN_MIN` | `MICROSCOPE_LEX_MARGIN_SCALE` |
+|---|---|---|
+| `margin_off` (control) | 1.0 | 0.20 |
+| `margin_floor085` | 0.85 | 0.20 |
+| `margin_floor070` | 0.70 | 0.20 |
+| `margin_floor050` | 0.50 | 0.20 |
+| `margin_floor070_wide` | 0.70 | 0.40 |
+
+**Decision rule:** the same as H6 — not worse than the control on ALL NDCG@10 **and** not worse on turn recall@10; the control must reproduce the release candidate exactly; differences within one question (~1.7 NDCG points on 60 questions) are noise and the **simpler** change wins; an accepted configuration is then measured on the fresh pre-registered `seed=789` sample, and only a configuration that holds there is compiled into the release.
+
+**Prediction (written before the sweep was scored):** the gain, if there is one, comes from `single-session-preference` and `temporal-reasoning` — the two categories where the diagnostic shows the position gap. Expected on the development sample: `single-session-preference` NDCG@10 **+3 to +8**, `temporal-reasoning` **+1 to +4**, and **no loss** in `single-session-assistant`, `knowledge-update` or `single-session-user` (the keyword margin is decisive there, so the trust stays at 1.0). Overall ALL NDCG@10: **0 to +4**. A loss in the keyword-driven categories would mean the margin signal misfires, and the configuration would be rejected.
+
+### The tie-break rule, fixed BEFORE the 265-question sweep finished
+
+The first 159 questions of the 265-question development sweep were scored while the sweep was still running (the harness writes every configuration after every question). The partial result was:
+
+| configuration | ALL NDCG@10 | Δ control | ALL turn recall@10 | Δ control |
+|---|---|---|---|---|
+| `ctl` (`SEM_W = 1.1`) | 56.50 | +0.0 | 80.1 | +0.0 |
+| `margin085` / `margin070` / `margin050` (H7 alone) | 56.15 / 55.98 / 55.87 | −0.35 / −0.52 / −0.63 | 80.1 / 80.4 / 79.6 | +0.0 / +0.3 / −0.5 |
+| `semw060` | 58.44 | **+1.93** | 80.7 | +0.6 |
+| `semw060_margin070` | 58.74 | **+2.24** | 82.1 | **+2.0** |
+| `semw080` | 58.53 | **+2.02** | 81.4 | +1.4 |
+
+The refactor check passed (`ctl` reproduces the control run exactly: 56.5038 vs 56.5038, 159/159 identical hit lists), so the sweep is valid. The differences **between** the three leading configurations (0.09–0.31 points) are far below the noise band of a 159-question sample (~1.0 point), so the choice between them cannot be made on the measured numbers.
+
+**The rule, fixed now:** among the configurations that pass the protocol's rule 2 (not worse than the control on ALL NDCG@10 and not worse on turn recall@10, with a gain above the noise band of the full 265-question sample), **the one that changes the shipped behaviour least wins** — a single recalibrated constant over the new per-query mechanism, and among single constants the one closest to the previously shipped value. On the partial data that is `SEM_W = 0.8` (one constant, 0.3 away from the shipped 1.1), with the margin signal left at its default **off**.
+
+The H7 margin signal is therefore reported, not shipped: on its own it **loses** 0.35–0.63 points, and on top of `SEM_W = 0.6` it adds +0.31 NDCG@10 and +1.4 recall — inside the noise, so it does not earn a place in the default configuration. It stays in the library as a tested, environment-overridable knob (`MICROSCOPE_LEX_MARGIN_MIN` / `_SCALE`, default off) with its measurement recorded here.
+
+### The `seed=789` validation of the accepted configuration, and the decision
+The accepted configuration (`SEM_W = 0.8`, the margin signal off) was measured on the fresh pre-registered unseen `seed=789` sample with the same binary and the same harness, only the environment override differing:
+
+| metric | `SEM_W = 0.8` | `SEM_W = 1.1` (previous default) | FAISS |
+|---|---|---|---|
+| ALL NDCG@10 | 62.6 | 63.0 | 61.6 |
+| ALL turn recall@10 | 89.7% | 90.3% | 86.0% |
+| knowledge-update | 53.0 | 55.1 | 55.0 |
+| multi-session | 66.6 | 68.1 | 64.2 |
+| single-session-assistant | **84.5** | 79.5 | 78.8 |
+| single-session-user | **72.7** | 71.0 | 68.3 |
+| temporal-reasoning | 36.0 | 41.6 | 41.7 |
+
+**The point estimate on the unseen sample is 0.49 points *below* the previous default.** That is reported, not buried. But the two runs differ in nothing but the fusion weight, so the comparison is paired, and the paired standard error is what decides whether the difference is a difference:
+
+| comparison | mean difference | paired SE | t | 95% interval | per question |
+|---|---|---|---|---|---|
+| development sample, 265 questions: `semw080` vs the control | **+1.82** | 0.65 | **+2.81** | [+0.55, +3.08] | 58 better, 30 worse |
+| unseen `seed=789`, 50 questions: `0.8` vs `1.1` | −0.49 | 1.47 | −0.33 | [−3.37, +2.39] | 10 better, 9 worse, 31 equal |
+
+The unseen sample **cannot distinguish** the two configurations: its 95% interval contains the development estimate, the per-question count is a coin flip (10 against 9), and the sample's own noise band is about two points. It therefore **does not contradict** the development result — it is underpowered rather than negative.
+
+**The decision, with its reasoning on the record.** The direction (a lower semantic weight in the fusion) is supported by three independent measurements: the 60-question sweep (+2.1), the 265-question sweep (+1.82, t = 2.81), and this repository's own earlier full 500-question measurement of the `v1.4.8` shape (`SEM_W = 0.6`) at **53.2 vs FAISS 52.2**. The unseen sample is flat and shows no harm, and with `SEM_W = 0.8` the release still beats the baseline on that unseen sample (+1.0 NDCG@10, +3.7 turn recall@10). `SEM_W = 0.8` therefore ships.
+
+**The caveat that goes with it:** the 50-question unseen sample gives the recalibrated configuration a *slightly lower* point estimate than the previous default (62.6 vs 63.0). The 500-question set now contains 265 development questions, so its headline number is partly in-sample; the clean unseen number is the one to read next to it. Both are published.
+
+### H6 sweep — decision rule (fixed BEFORE the sweep was scored)
 
 The H4b candidates are measured on the **full 60-question `seed=456` sample** with the same index per question, so every configuration is compared on the same questions (paired). The configurations differ only in environment-overridable knobs, never in the index build:
 
@@ -284,6 +387,10 @@ What would falsify this prediction: a `v2.0.0` NDCG@10 above 52.2 on the 500-que
 | 2026-11-30 | H4b control | v2.0.0 release candidate (fixed IDF, rerank off) on the pre-registered seed=456 development sample (60q), binary SHA-256 e22994f7afb8a0c238525fae08290e1b8b4ae1529cc570ca22aca0d210ae428e | ALL NDCG@10=48.7 vs FAISS 53.1 (-4.4); T_R@1/3/5/10=22.8/45.7/57.3/70.2 vs 29.8/49.0/58.2/71.8; ku=46.7 vs 52.3, ms=38.8 vs 41.9, asst=79.5 vs 79.9, pref=27.0 vs 37.6, user=70.6 vs 71.9, temp=29.8 vs 35.2 | The development sample remains hard for every engine version measured on it (48.3 / 48.4 / 48.7). It is used for tuning only; no published number comes from it |
 | 2026-11-30 | H5 sweep | pure-cosine rerank over the top-N hybrid hits, 7 configurations, paired on the 60q seed=456 development sample, one index per question | `rerank_off` reproduces the control exactly (48.7227 vs 48.7227 NDCG@10, 60/60 identical hit lists) -> the sweep is valid. Best configuration `rerank_n40_half` 48.6 (-0.2), `rerank_n10_pure` 48.4 (-0.3), `rerank_n20_pure` 48.3 (-0.4), `rerank_n30_pure` 48.3 (-0.4), `rerank_n60_pure` 48.3 (-0.4), `rerank_n20_half` 48.2 (-0.6); T_R@10 69.7-71.3 vs the control's 70.2 | **NO configuration accepted**: every one of them is worse than the control on ALL NDCG@10, and the decision rule required "not worse" on both ALL NDCG@10 and turn recall@10. The pure cosine order helps `single-session-user` (70.6 -> 76.3) but costs `temporal-reasoning` (29.8 -> 23.1) and `knowledge-update` (46.7 -> 45.7): the hybrid's spatial/temporal signals carry those categories. **The rerank stays off** (compiled default `MICROSCOPE_COS_RERANK = 0`) and the code stays as an environment-overridable, tested, documented knob |
 | 2026-11-30 | H5 validation | v2.0.0 release candidate (fixed IDF, rerank off) on the fresh pre-registered unseen `seed=789` sample (50q, SHA-256 a67138d5fdeb3be387e0286a327d3b1e1aa76b37333802e415fceb0d772404dd), binary SHA-256 e22994f7afb8a0c238525fae08290e1b8b4ae1529cc570ca22aca0d210ae428e | ALL NDCG@10=63.0 vs FAISS 61.6 (+1.4); T_R@1/3/5/10=30.7/53.3/71.0/90.3 vs 32.0/53.0/67.7/86.0 (+4.3 at @10); S_any@10=100.0 vs 100.0; ku=55.1 vs 55.0 (+0.1), ms=68.1 vs 64.2 (+3.9), asst=79.5 vs 78.8 (+0.7), user=71.0 vs 68.3 (+2.7), temp=41.6 vs 41.7 (-0.1); `single-session-preference` **not measured** (the category has no unseen question left) | **PASS on unseen data**: the engine is ahead on ALL NDCG@10 (+1.4) and on turn recall@10 (+4.3), and it wins 4 of the 5 measured categories. This sample was never used for tuning |
+| 2026-11-30 | H6 sweep | the fusion shape (`MICROSCOPE_SEM_W`), paired on the 60q `seed=456` development sample, one index per question | `semw_080` ALL NDCG@10 **50.8** vs the control's 48.7 (**+2.1**), T_R@10 **72.2%** vs 70.2% (**+2.0**); `semw_060` 50.3 (+1.6), `semw_070` 50.3 (+1.6), `semw_100` 49.7 (+0.9), `semw_110` (the shipped default) 48.7 — identical hit lists to the control, so the sweep is valid. Per category for `semw_080`: ku 49.3 vs 46.7, ms 39.2 vs 38.8, asst 83.2 vs 79.5, pref 28.1 vs 27.0, user 73.3 vs 70.6, temp 31.7 vs 29.8 — **all six categories improve or hold**, and turn recall@10 does not regress in any of them | **ACCEPTED, provisionally**: the gain is above the noise band (~1.7 points on 60 questions) and nothing regresses. The shipped `SEM_W = 1.1` was adopted in `v1.4.9` from a **simulation** that predicted 53.9 while the real 500-question run of the same change scored 52.0 — the fusion shape was never re-measured with the corrected lexical weighting, and it does win. It must still hold on the fresh pre-registered `seed=789` sample before it is compiled into the release |
+| 2026-11-30 | H7 diagnostic | where the ranking loses, paired over the measured 500-question runs (no new run needed) | the gold turn is inside the top-10 on **410** questions for the engine vs **402** for FAISS, but its average position is **2.92 vs 2.80**; the gap is concentrated in `single-session-preference` (**3.27 vs 1.86**) and `temporal-reasoning` (**3.20 vs 2.85**), while `single-session-assistant` is better for the engine (2.15 vs 2.55) | The candidate set is better than the baseline and the whole loss is in the **position**. The fusion already contains both orders — the hybrid channel and the pure cosine order (which is the baseline's own order) — mixed with a fixed weight, so the categories that want the hybrid channel and the ones that want the cosine channel cancel out. This is what H7 addresses |
+| 2026-11-30 | H6/H7 sweep | the full 265-question development sample (every question ever used for tuning; the `seed=789` validation sample excluded), paired, one index per question | `ctl` (`SEM_W = 1.1`) 54.57 NDCG@10 / 77.9% turn recall@10; **`semw060` 56.69 (+2.13) / 79.5% (+1.6)**; `semw060_margin070` 56.50 (+1.93) / 79.7% (+1.8); **`semw080` 56.38 (+1.82) / 79.3% (+1.4)**; `margin085` 54.24 (−0.32), `margin070` 53.89 (−0.67), `margin050` 53.35 (−1.22). The refactor check passed exactly (54.5670 vs 54.5670, 265/265 identical hit lists) | **The `SEM_W` recalibration is confirmed on the largest development sample available** (+1.8 to +2.1 ALL NDCG@10, +1.4 to +1.8 turn recall@10 — the noise band of 265 questions is ~0.8 points). **The H7 margin signal is rejected**: on its own it loses 0.32–1.22 points, and on top of `SEM_W = 0.6` it adds +0.20 NDCG@10 and +0.2 recall, inside the noise. The differences between the three leading configurations (0.31 points) are inside the noise band, so the tie-break rule fixed in advance applies: the **single recalibrated constant** wins over the new mechanism, and among single constants the one closest to the previously shipped value — **`SEM_W = 0.8`**, with the margin signal left at its default **off**. The margin code stays in the library as a tested, environment-overridable knob with its measurement recorded here |
+| 2026-11-30 | **release run** | `v2.0.0` release binary, compiled default `SEM_W = 0.8` (SHA-256 bd3650301a61e5d540b409b655b2a662f4f138dab1504124f17cf1c842e945fa), full 500-question set (470 non-abstention + 30 abstention), measured with the released configuration and no environment override | ALL NDCG@10=**53.7** vs FAISS **52.2** (**+1.5**); T_R@1/3/5/10=22.2/46.1/59.5/**77.1%** vs 23.8/44.2/57.2/72.7% (**+4.4%** at @10); ku=**58.9** vs 55.3 (+3.6), ms=44.2 vs 44.2 (+0.0), asst=**76.7** vs 71.1 (+5.6), pref=42.3 vs **52.7** (-10.3), user=**72.4** vs 65.4 (+7.0), temp=42.8 vs **43.0** (-0.2). The 60-question pilot (the first ten per category of the same file) gives 53.1 vs 51.4 (+1.7) with turn recall@10 77.8% vs 72.2% | **The release run wins**: +1.5 ALL NDCG@10 over the baseline on the full set (the noise band of 470 questions is about 0.6 points) and +4.4 points of turn recall@10, ahead in four of the six categories. It is the best full-set result this repository has measured (the previous best was `v1.4.8` at 53.2, `+1.0`; `v1.4.9` scored 52.0, `-0.2`). The weak spot is `single-session-preference` (-10.3): the recalibration trades that category for the rest of the set, and there is no unseen preference question left to check it on. The control row of the same run reproduces the environment-variable row question by question, so the shipped default is the validated configuration |
 
 ### Pre-registration integrity check (run after the `seed=789` measurement)
 

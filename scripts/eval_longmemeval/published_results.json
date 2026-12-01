@@ -1,0 +1,61 @@
+{
+  "version": "v2.0.0",
+  "dataset": {
+    "file": "longmemeval_s_cleaned.json",
+    "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+  },
+  "full_500": {
+    "n": 470,
+    "all": {
+      "ndcg10": 53.68,
+      "t_rec@10": 77.11
+    },
+    "faiss": {
+      "ndcg10": 52.2,
+      "t_rec@10": 72.73
+    },
+    "categories": {
+      "knowledge-update": {
+        "ndcg10": 58.94,
+        "faiss_ndcg10": 55.3,
+        "t_rec@10": 91.2
+      },
+      "multi-session": {
+        "ndcg10": 44.23,
+        "faiss_ndcg10": 44.2,
+        "t_rec@10": 63.91
+      },
+      "single-session-assistant": {
+        "ndcg10": 76.73,
+        "faiss_ndcg10": 71.1,
+        "t_rec@10": 96.43
+      },
+      "single-session-preference": {
+        "ndcg10": 42.34,
+        "faiss_ndcg10": 52.68,
+        "t_rec@10": 66.67
+      },
+      "single-session-user": {
+        "ndcg10": 72.38,
+        "faiss_ndcg10": 65.38,
+        "t_rec@10": 96.88
+      },
+      "temporal-reasoning": {
+        "ndcg10": 42.8,
+        "faiss_ndcg10": 42.97,
+        "t_rec@10": 65.67
+      }
+    }
+  },
+  "pilot_60": {
+    "n": 60,
+    "all": {
+      "ndcg10": 53.07,
+      "t_rec@10": 77.83
+    },
+    "faiss": {
+      "ndcg10": 51.41,
+      "t_rec@10": 72.19
+    }
+  }
+}

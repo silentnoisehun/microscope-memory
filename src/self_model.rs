@@ -419,6 +419,47 @@ impl SelfModel {
         snap
     }
 
+    /// A self-model változásának mértéke 0..1 között, a legutóbbi két
+    /// snapshot különbségéből. Nem szöveg, hanem szám — ezt használja
+    /// a daemon, amikor a Spine IDENTITY_STABILITY mezőjét frissíti:
+    /// nagy változás → alacsonyabb stabilitás, stabilitás → 1.0 felé.
+    /// Összetevők: az érzelem-vektor átlagos elmozdulása, a figyelem
+    /// súlyainak elmozdulása, a forró blokkok és a blokkszám relatív
+    /// változása. Egy snapshot esetén 0.0 (nincs mihez mérni).
+    pub fn change_magnitude(&self) -> f32 {
+        let (Some(cur), Some(prev)) = (&self.current, &self.previous) else {
+            return 0.0;
+        };
+        let emo: f32 = cur
+            .emotional
+            .iter()
+            .zip(prev.emotional.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f32>()
+            / 21.0;
+        let attn: f32 = cur
+            .attention_weights
+            .iter()
+            .zip(prev.attention_weights.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f32>()
+            / 7.0;
+        let rel = |c: u32, p: u32| -> f32 {
+            if p == 0 {
+                if c == 0 {
+                    0.0
+                } else {
+                    1.0
+                }
+            } else {
+                ((c as f32 - p as f32).abs() / p as f32).min(1.0)
+            }
+        };
+        let hot = rel(cur.hot_count, prev.hot_count);
+        let blocks = rel(cur.block_count, prev.block_count);
+        (emo + attn + 0.5 * hot + 0.5 * blocks).clamp(0.0, 1.0)
+    }
+
     pub fn describe_change(&self) -> String {
         match (&self.current, &self.previous) {
             (Some(cur), Some(prev)) => {
@@ -715,4 +756,72 @@ pub fn format_awareness_trace(output_dir: &Path) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blank_snapshot() -> SelfModelSnapshot {
+        SelfModelSnapshot {
+            timestamp_ms: 0,
+            emotional: [0.0; 21],
+            attention_weights: [0.0; 7],
+            hebbian_energy: 0.0,
+            hot_count: 0,
+            archetype_count: 0,
+            pattern_count: 0,
+            block_count: 0,
+            session_count: 0,
+            narrative: String::new(),
+            reflection: String::new(),
+            pad: None,
+            episodes_active: 0,
+            episodes_passed: 0,
+            episodes_failed: 0,
+            awareness_confidence: None,
+        }
+    }
+
+    #[test]
+    fn change_magnitude_is_zero_without_two_snapshots() {
+        let sm = SelfModel {
+            snapshots: vec![],
+            current: None,
+            previous: None,
+        };
+        assert_eq!(sm.change_magnitude(), 0.0);
+        let mut one = blank_snapshot();
+        one.hot_count = 5;
+        let sm = SelfModel {
+            snapshots: vec![one.clone()],
+            current: Some(one),
+            previous: None,
+        };
+        assert_eq!(sm.change_magnitude(), 0.0);
+    }
+
+    #[test]
+    fn change_magnitude_grows_with_emotional_and_hot_change() {
+        let prev = blank_snapshot();
+        let mut cur = blank_snapshot();
+        cur.emotional[0] = 0.5; // joy +0.5
+        cur.hot_count = 10;
+        let sm = SelfModel {
+            snapshots: vec![prev.clone(), cur.clone()],
+            current: Some(cur),
+            previous: Some(prev),
+        };
+        let m = sm.change_magnitude();
+        // emo: 0.5/21 ≈ 0.024, hot: 0->10 = 1.0 * 0.5 = 0.5 → ≈ 0.52
+        assert!(m > 0.4 && m < 0.6, "magnitude={}", m);
+        // Két azonos snapshot: 0.
+        let same = blank_snapshot();
+        let sm = SelfModel {
+            snapshots: vec![same.clone(), same.clone()],
+            current: Some(same.clone()),
+            previous: Some(same),
+        };
+        assert_eq!(sm.change_magnitude(), 0.0);
+    }
 }

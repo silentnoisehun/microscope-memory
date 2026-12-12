@@ -215,8 +215,12 @@ pub fn detect_eureka(
     } else {
         None
     };
-    let (qx, qy, qz) =
-        crate::content_coords_blended(query, "long_term", config.search.semantic_weight);
+    let (qx, qy, qz) = crate::content_coords_blended_with_config(
+        query,
+        "long_term",
+        config.search.semantic_weight,
+        &config.embedding,
+    );
     let mut eureka_events = Vec::new();
 
     // Extract surprise and curiosity from the query emotion

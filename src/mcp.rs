@@ -8,8 +8,8 @@
 use crate::config::Config;
 use crate::reader::MicroscopeReader;
 use crate::{
-    read_append_log, store_memory, store_memory_with_embedding, store_memory_with_status,
-    LAYER_NAMES,
+    read_append_log, store_memory, store_memory_reverie, store_memory_with_embedding,
+    store_memory_with_status, LAYER_NAMES,
 };
 use microscope_hooks::*;
 use serde_json::{json, Value};
@@ -32,6 +32,8 @@ const WRITE_TOOLS: &[&str] = &[
     "memory_autonomous",
     "memory_resolve_loop",
     "memory_fingerprint",
+    "memory_code_store",
+    "memory_code_graph",
 ];
 
 /// Maximum framed MCP message body (16 MiB). Prevents unbounded allocation
@@ -218,6 +220,11 @@ fn handle_tools_call_with_hooks(
         "memory_evidence_refute" => tool_evidence_refute(config, &args),
         "memory_evidence_audit" => tool_evidence_audit(config, &args),
         "memory_evidence_gates" => tool_evidence_gates(config, &args),
+        "memory_code_store" => tool_code_store(config, &args),
+        "memory_code_recall" => tool_code_recall(config, &args),
+        "memory_code_symbol" => tool_code_symbol(config, &args),
+        "memory_code_stats" => tool_code_stats(config),
+        "memory_code_graph" => tool_code_graph(config, &args),
         _ => Err(format!("Unknown tool: {}", tool_name)),
     };
 
@@ -438,6 +445,8 @@ fn handle_tools_list(id: &Value, config: &Config) -> Value {
                             "source": { "type": "string", "description": "Source label recorded in the memory atom", "default": "agent" },
                             "confidence": { "type": "integer", "description": "Evidence confidence 0..100", "default": 50, "minimum": 0, "maximum": 100 },
                             "supersedes": { "type": "string", "description": "32-hex memory atom id explicitly superseded by this memory" },
+                            "override_justification": { "type": "string", "description": "Documented justification (min 8 chars) for overriding an active commitment that forbids this store; the daily actor is not an authorized overrider by default, so this only passes if override authority was granted out-of-band" },
+                            "is_reverie": { "type": "boolean", "description": "Dream/reverie provenance: when true, the text is stored as a dream with the is_reverie bit (APv4), never as fact -- no layer-file mirror, no timeline row, no memory atom, no embedding. The text may be unmarked (no [ALOM] marker needed).", "default": false },
                             "emotion": { "type": "array", "items": { "type": "number" }, "minItems": 21, "maxItems": 21, "description": "21D emotion vector: [joy, sadness, anger, fear, surprise, disgust, trust, anticipation, love, gratitude, curiosity, awe, confusion, anxiety, serenity, hope, pride, shame, guilt, empathy, excitement]" }
                         },
                         "required": ["text"]
@@ -451,6 +460,7 @@ fn handle_tools_list(id: &Value, config: &Config) -> Value {
                         "properties": {
                             "query": { "type": "string", "description": "Natural language query" },
                             "k": { "type": "integer", "description": "Max results to return", "default": 10 },
+                            "override_justification": { "type": "string", "description": "Documented justification (min 8 chars) for overriding an active commitment that forbids recall; the daily actor is not an authorized overrider by default" },
                             "emotion": { "type": "array", "items": { "type": "number" }, "minItems": 21, "maxItems": 21, "description": "21D emotion vector for emotional recall: [joy, sadness, anger, fear, surprise, disgust, trust, anticipation, love, gratitude, curiosity, awe, confusion, anxiety, serenity, hope, pride, shame, guilt, empathy, excitement]" }
                         },
                         "required": ["query"]
@@ -512,7 +522,7 @@ fn handle_tools_list(id: &Value, config: &Config) -> Value {
                 },
                 {
                     "name": "memory_dream",
-                    "description": "Dream consolidation — offline memory replay that strengthens important pathways and prunes weak ones (biological sleep analog).",
+                    "description": "Mira's dream consolidation — offline memory replay that strengthens important pathways and prunes weak ones (biological sleep analog).",
                     "inputSchema": {
                         "type": "object",
                         "properties": {},
@@ -743,7 +753,7 @@ fn handle_tools_list(id: &Value, config: &Config) -> Value {
                 },
                 {
                     "name": "memory_daydream",
-                    "description": "Associative drift (mind wandering) — start from a seed and drift through related memories",
+                    "description": "Mira's daydream — associative drift (mind wandering) — start from a seed and drift through related memories",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
@@ -821,11 +831,11 @@ fn handle_tools_list(id: &Value, config: &Config) -> Value {
                 },
                 {
                     "name": "memory_dream_log",
-                    "description": "Show dream consolidation history — past offline memory replay cycles",
+                    "description": "Show Mira's dream consolidation history — past offline memory replay cycles",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
-                            "k": { "type": "integer", "description": "Number of recent dream cycles", "default": 10 }
+                            "k": { "type": "integer", "description": "Number of recent cycles of Mira's dream", "default": 10 }
                         },
                         "required": []
                     }
@@ -998,6 +1008,71 @@ fn handle_tools_list(id: &Value, config: &Config) -> Value {
                     "name": "memory_evidence_gates",
                     "description": "Count promotions blocked by the epistemic gate",
                     "inputSchema": { "type": "object", "properties": {}, "required": [] }
+                },
+                {
+                    "name": "memory_code_store",
+                    "description": "Store a code entry in the code memory layer (function, type, import, error-solution, config, dependency, convention, structure, note). Write tool: hidden in read-only mode.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "type": { "type": "string", "description": "Entry type: function, type, import, error, config, dependency, convention, structure, note", "default": "note" },
+                            "title": { "type": "string", "description": "Short title, e.g. function name or error message" },
+                            "code": { "type": "string", "description": "Code snippet or error text", "default": "" },
+                            "file": { "type": "string", "description": "Source file path, e.g. src/parser.rs", "default": "" },
+                            "language": { "type": "string", "description": "Programming language", "default": "rust" },
+                            "project": { "type": "string", "description": "Project name", "default": "default" },
+                            "symbols": { "type": "array", "items": { "type": "string" }, "description": "Symbol names defined or used by the entry" },
+                            "tags": { "type": "array", "items": { "type": "string" }, "description": "Free-form tags" },
+                            "solution": { "type": "string", "description": "Solution text; with type=error stores an error-solution pair" }
+                        },
+                        "required": ["title"]
+                    }
+                },
+                {
+                    "name": "memory_code_recall",
+                    "description": "Recall code entries by keyword, optionally filtered by language, entry type, project or file",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "query": { "type": "string", "description": "Keyword query" },
+                            "k": { "type": "integer", "description": "Max results to return", "default": 5 },
+                            "language": { "type": "string", "description": "Filter by language" },
+                            "entry_type": { "type": "string", "description": "Filter by entry type: function, type, import, error, config, dependency, convention, structure, note" },
+                            "project": { "type": "string", "description": "Filter by project" },
+                            "file": { "type": "string", "description": "Filter by file path" }
+                        },
+                        "required": ["query"]
+                    }
+                },
+                {
+                    "name": "memory_code_symbol",
+                    "description": "Find code entries that define or use a symbol by name",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "symbol": { "type": "string", "description": "Symbol name, e.g. function name" }
+                        },
+                        "required": ["symbol"]
+                    }
+                },
+                {
+                    "name": "memory_code_stats",
+                    "description": "Code memory stats: total entries, error-solution pairs, entries per project",
+                    "inputSchema": { "type": "object", "properties": {}, "required": [] }
+                },
+                {
+                    "name": "memory_code_graph",
+                    "description": "Static Rust call/import graph (code_graph.bin): index a source tree incrementally, or query callers/callees of a symbol, module dependencies, and circular module dependencies.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "action": { "type": "string", "description": "index | callers | callees | deps | cycles | stats", "enum": ["index", "callers", "callees", "deps", "cycles", "stats"] },
+                            "path": { "type": "string", "description": "Source tree directory or single .rs file to index (action=index)" },
+                            "symbol": { "type": "string", "description": "Symbol name (action=callers/callees)" },
+                            "module": { "type": "string", "description": "Module name, e.g. reader (action=deps)" }
+                        },
+                        "required": ["action"]
+                    }
                 }
             ]
         }
@@ -1065,6 +1140,52 @@ fn tool_status(config: &Config) -> Result<String, String> {
         embedding_provider,
         gpu_status
     ))
+}
+
+/// Enforcement gate for the daily MCP path (`memory_store`,
+/// `memory_store_data`, `memory_code_store`, `memory_recall`).
+///
+/// Runs before the tool writes anything. The read-only check in
+/// `handle_tools_call_with_hooks` already ran before dispatch, so a gated
+/// tool here is one that would otherwise execute. A `Blocked` decision, a
+/// faulty-attribution rejection, and a gate that cannot be loaded cleanly
+/// all return `Err` (fail-closed): the tool does not run. The only way past
+/// a violation is a documented override: pass `override_justification`
+/// (>= [`MIN_JUSTIFICATION_LEN`] chars) and have the daily actor granted
+/// override authority — by default `muse` is not an authorized overrider,
+/// so an override attempt from MCP is itself blocked until that authority
+/// is granted out-of-band.
+fn gate_mcp_action(
+    config: &Config,
+    action: &str,
+    scope: &str,
+    provenance: &str,
+    content: &str,
+    args: &Value,
+) -> Result<(), String> {
+    use crate::enforcement::{
+        daily_event, decide_daily_action, decide_daily_action_readonly, Decision,
+    };
+    let justification = args
+        .get("override_justification")
+        .and_then(|v: &Value| v.as_str());
+    let event = daily_event(action, scope, provenance, content);
+    // NO_LEARN recall must not write any file — not even the audit
+    // chain (see `decide_daily_action_readonly`): decide in memory
+    // only. The block still applies; only the record is skipped.
+    let decision = if action == "memory_recall" && crate::no_learn::enabled() {
+        decide_daily_action_readonly(Path::new(&config.paths.output_dir), &event, justification)
+    } else {
+        decide_daily_action(Path::new(&config.paths.output_dir), &event, justification)
+    }
+    .map_err(|e| format!("enforcement gate unavailable (fail-closed): {e}"))?;
+    match decision {
+        Decision::Allowed { .. } | Decision::Overridden { .. } => Ok(()),
+        Decision::Blocked { reason, .. } => Err(format!("blocked by enforcement gate: {reason}")),
+        Decision::AttributionError { reason } => {
+            Err(format!("enforcement gate rejected the action: {reason}"))
+        }
+    }
 }
 
 fn tool_store(config: &Config, args: &Value) -> Result<String, String> {
@@ -1161,7 +1282,65 @@ fn tool_store(config: &Config, args: &Value) -> Result<String, String> {
     let sid = std::process::id();
     let tagged = format!("[sid-{:04}] {}", sid % 10000, text);
 
+    // Enforcement gate (daily path): a commitment forbidding `memory_store`
+    // in this layer hard-blocks the store before anything is written.
+    gate_mcp_action(
+        config,
+        "memory_store",
+        layer,
+        "mcp/memory_store",
+        crate::safe_truncate(text, 200).as_str(),
+        args,
+    )?;
+
+    // Reverie store: the dream is written with the provenance bit only.
+    // No atom, no emotion episode, no spine-bus record — every one of
+    // those is a side channel through which a dream could resurface as fact.
+    let is_reverie = args
+        .get("is_reverie")
+        .and_then(|v: &Value| v.as_bool())
+        .unwrap_or(false);
+    if is_reverie {
+        store_memory_reverie(config, &tagged, layer, importance)?;
+        return Ok(format!(
+            "Stored reverie (dream, not fact):\n  Layer: {}\n  Importance: {}\n  Text: {}",
+            layer,
+            importance,
+            crate::safe_truncate(text, 200)
+        ));
+    }
+
     store_memory_with_status(config, &tagged, layer, importance, Some(status), emotion)?;
+
+    // ── Fail-soft emotion episode + 21D sync (same as the CLI store) ──
+    // The MCP store path previously created no episode at all, so emotions
+    // stored through MCP never reached emotion_21d.bin. Extraction runs on
+    // the original text (not the sid-tagged copy). A failure here must not
+    // fail the already-stored memory.
+    {
+        let output_dir = Path::new(&config.paths.output_dir);
+        let extraction = crate::emotion_extraction::extract_emotion(text);
+        if extraction.trigger_is_structural && extraction.detection_confidence >= 0.55 {
+            let mut episode_store =
+                crate::emotional_episode::EpisodeStore::load_or_init(output_dir);
+            let gate_config = epistemic_core::gate::GateConfig::default();
+            if let Some(episode) = crate::emotional_episode::EmotionalEpisode::from_extraction(
+                episode_store.next_id,
+                0,
+                &extraction,
+                &gate_config,
+            ) {
+                episode_store.add(episode);
+                let _ = episode_store.save(output_dir);
+                if let Err(e) = crate::emotional_21d::EmotionalState21D::sync_from_store(
+                    &episode_store,
+                    &output_dir.join("emotion_21d.bin"),
+                ) {
+                    eprintln!("emotion_21d sync: {e}");
+                }
+            }
+        }
+    }
 
     let atom = crate::memory_atom::record_atom(
         Path::new(&config.paths.output_dir),
@@ -1185,6 +1364,21 @@ fn tool_store(config: &Config, args: &Value) -> Result<String, String> {
 
     let (x, y, z) = crate::content_coords(&tagged, layer);
     let depth = crate::auto_depth(&tagged);
+
+    // Spine-busz: a store jegyzése (MEM_STORES +1, ACTIVE_LAYER a
+    // ténylegesen írt réteg, MEM_DEPTH a szöveg auto-mélysége), majd
+    // tick + freeze. A busz hibája csak stderr-re megy, a store
+    // eredményét nem rontja el.
+    if let Err(e) = crate::spine_bus::SpineBus::record_store(
+        &crate::spine_bus::SpineBus::bus_path(Path::new(&config.paths.output_dir)),
+        &crate::spine_bus::StoreOutcome {
+            count: 1,
+            layer_id: Some(crate::layer_to_id(layer) as u32),
+            depth: Some(depth as u32),
+        },
+    ) {
+        eprintln!("spine-bus: store record failed: {e}");
+    }
 
     Ok(format!(
         "Stored memory:\n\
@@ -1224,6 +1418,22 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
         .and_then(|v: &Value| v.as_str())
         .ok_or("Missing required parameter: query")?;
     let k = args.get("k").and_then(|v: &Value| v.as_u64()).unwrap_or(10) as usize;
+
+    // Enforcement gate (daily path): recall is gated too, not just the
+    // stores — a recall writes learning state (Hebbian activations, mirror
+    // boosts, resonance, attention; see `no_learn`), so a commitment
+    // forbidding `memory_recall` must block it the same way. Scope is "*":
+    // a recall scans every layer, so only a whole-memory prohibition can
+    // match it; a layer-scoped recall commitment cannot be honoured here
+    // and is documented as not matching.
+    gate_mcp_action(
+        config,
+        "memory_recall",
+        "*",
+        "mcp/memory_recall",
+        crate::safe_truncate(query, 200).as_str(),
+        args,
+    )?;
 
     // Parse optional 21D emotion vector for emotional recall
     let query_emotion: Option<[f32; 21]> = args.get("emotion").and_then(|v: &Value| {
@@ -1293,20 +1503,42 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
             }
         }
 
+        // Attention signals — pattern_confidence and archetype_match_score
+        // used to be hard-coded 0.0 here (emotional_intensity was already
+        // real, from the ring). pattern_confidence is the strongest
+        // crystallized ThoughtGraph pattern ending in this query;
+        // archetype_match_score is the nearest archetype centroid to the
+        // query coordinates (0.0 on the live corpus: no archetypes yet).
+        // emotional_intensity also takes the persistent 21D mood into
+        // account, since the ring is fed only by daydream.
+        let qh_attn = crate::hebbian::query_hash(query);
+        let emotional_intensity =
+            emotional_intensity.max(crate::emotional_21d::intensity(&ctx.emotion_21d));
         let attn_signals = crate::attention::AttentionSignals {
             query_length: query.len(),
             emotional_energy,
             emotional_intensity,
             session_depth: tg_pre.current_path().len(),
-            pattern_confidence: 0.0,
+            pattern_confidence: tg_pre.pattern_confidence(qh_attn),
             cache_hit_rate: pc_pre.stats.hit_rate(),
-            archetype_match_score: 0.0,
+            archetype_match_score: ctx.archetypes.match_query(qx, qy, qz),
         };
         let attn = attention.compute_attention(&attn_signals);
 
         let emotional_weight = config.search.emotional_bias_weight * attn.weight(4);
         let (qx, qy, qz) =
             crate::emotional::apply_emotional_bias(qx, qy, qz, emotional_weight, reader, &hebb_pre);
+
+        // === 21D Emotional State warp (same as the CLI path) ===
+        // Weight from config (default 0.3), overridable per-run with
+        // MICROSCOPE_EMOTION_21D_WEIGHT (0 = off).
+        let w21 = crate::emotional_21d::effective_weight(config.search.emotion_21d_weight);
+        let (qx, qy, qz) = if w21 > 0.0 {
+            let (edx, edy, edz) = crate::emotional_21d::emotion_21d_bias(&ctx.emotion_21d);
+            (qx + edx * w21, qy + edy * w21, qz + edz * w21)
+        } else {
+            (qx, qy, qz)
+        };
 
         // Scan every populated depth, not a window guessed from query length.
         // auto_depth puts 15..39 character statements at D5, so a short question
@@ -1371,6 +1603,18 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
                 let similar = lt.find_similar(&text, 5);
                 for (linked_idx, sim) in &similar {
                     let linked_idx = *linked_idx as usize;
+                    // Reverie-kizárás a spreading activation ágban is: a
+                    // fingerprint-kapcsolt álom-blokk nem kerülhet be az
+                    // eredmények közé a rank_candidates megkerülésével.
+                    // Bit az elsődleges (jelöletlen álom), marker a második vonal.
+                    if linked_idx >= reader.block_count
+                        || crate::reverie::is_reverie_block_text(
+                            &reader.header(linked_idx),
+                            reader.text(linked_idx),
+                        )
+                    {
+                        continue;
+                    }
                     let found = all_results
                         .iter()
                         .any(|(_, ri, rim)| *rim && *ri == linked_idx);
@@ -1432,6 +1676,19 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
             }
         }
 
+        // Temporal + mirror boosts (same as the CLI path): both used to be
+        // computed only after ranking and discarded/printed, so they never
+        // moved a result. Applied here from past state only, before the
+        // final sort. Env switches: MICROSCOPE_TEMPORAL_BOOST (default
+        // 0.20) / MICROSCOPE_MIRROR_BOOST (default 0.0 = off, see
+        // retrieval::apply_temporal_mirror_boosts for the measured reason).
+        let (_n_temporal, _n_mirror) = crate::retrieval::apply_temporal_mirror_boosts(
+            &mut all_results,
+            &ctx.archetypes,
+            &ctx.temporal,
+            &ctx.mirror,
+        );
+
         all_results.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         let mut output = format!("Recall '{}' (zoom D{}..D{})", query, zoom_lo, zoom_hi);
@@ -1444,6 +1701,17 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
         output.push_str(":\n\n");
         let mut seen = HashSet::new();
         let mut shown = 0;
+        // A mutatott találatok (távolság, mélység) a Spine-busz jegyzéséhez.
+        // Csak a ténylegesen kiírt találat kerül ide — a sorrend és a
+        // tartalom változatlan, ez csak megfigyeli a már kész listát.
+        // A top-1 találat adatai (MEM-sáv) és a Hebbian / rezonancia
+        // pillanatkép külön változókban: a `hebb` / `resonance` állapot
+        // a blokk végén átkerül a streambe, ezért a mérőszámokat a
+        // mentés előtt kell kiolvasni.
+        let mut shown_hits: Vec<(f32, u8)> = Vec::new();
+        let mut top: Option<crate::spine_bus::TopHit> = None;
+        let mut hebbian_snapshot: Option<(f64, u32)> = None;
+        let mut colony_snapshot: Option<(u32, u32)> = None;
 
         for (dist, idx, is_main) in &all_results {
             if shown >= k {
@@ -1452,6 +1720,7 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
             if !seen.insert((*idx, *is_main)) {
                 continue;
             }
+            let mut displayed_depth: Option<u8> = None;
             if *is_main {
                 let h = reader.header(*idx);
                 let text = reader.text(*idx);
@@ -1472,6 +1741,7 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
                     conf,
                     crate::safe_truncate(text, 150)
                 ));
+                displayed_depth = Some(h.depth);
             } else {
                 let ai = idx - 1_000_000;
                 if let Some(entry) = appended.get(ai) {
@@ -1481,6 +1751,27 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
                         layer,
                         dist,
                         crate::safe_truncate(&entry.text, 150)
+                    ));
+                    displayed_depth = Some(entry.depth);
+                }
+            }
+            if let Some(depth) = displayed_depth {
+                shown_hits.push((*dist, depth));
+                if top.is_none() {
+                    let (block_index, layer_id) = if *is_main {
+                        (*idx as u32, reader.header(*idx).layer_id as u32)
+                    } else {
+                        let ai = idx - 1_000_000;
+                        (
+                            *idx as u32,
+                            appended.get(ai).map(|e| e.layer_id as u32).unwrap_or(0),
+                        )
+                    };
+                    top = Some(crate::spine_bus::TopHit::new(
+                        block_index,
+                        layer_id,
+                        depth as u32,
+                        1.0 / (1.0 + dist),
                     ));
                 }
             }
@@ -1512,11 +1803,32 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
                 })
                 .collect();
             resonance.emit_pulse(&activated, qh, &headers, 1);
+            // Spine-busz pillanatkép a mentés előtt (a `hebb` /
+            // `resonance` a blokk végén átkerül a streambe): a
+            // Hebbian-energia összege és a forró blokkok száma, illetve
+            // a rezonancia-pulzusok száma (COLONY-leképezés, lásd
+            // `spine_bus` modul-dokumentáció).
+            hebbian_snapshot = Some((
+                hebb.activations.iter().map(|a| a.energy as f64).sum(),
+                hebb.activations.iter().filter(|a| a.energy > 0.1).count() as u32,
+            ));
+            colony_snapshot = Some((
+                u32::from(!resonance.outgoing.is_empty() || !resonance.incoming.is_empty()),
+                (resonance.outgoing.len() + resonance.incoming.len()) as u32,
+            ));
 
             let mut archetypes = crate::archetype::ArchetypeState::load_or_init(output_dir);
             let mut temporal =
                 crate::temporal_archetype::TemporalArchetypeState::load_or_init(output_dir);
-            let _ = archetypes.match_archetype(&activated);
+            // The match result used to be discarded and the temporal
+            // activation was never recorded on this path, so temporal
+            // profiles could never grow through MCP recalls. Record the
+            // matched archetype's activation now (after ranking, so this
+            // recall's boost — if any — came from past state only).
+            if let Some((idx, _score)) = archetypes.match_archetype(&activated) {
+                let arch_id = archetypes.archetypes[idx].id;
+                temporal.record_activation(arch_id, crate::hebbian::now_epoch_ms_pub());
+            }
             temporal.decay();
             archetypes.reinforce(&activated);
 
@@ -1606,6 +1918,40 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
         }
 
         output.push_str(&format!("\n{} results", shown));
+
+        // Spine-busz (2026-12-10): a recall jegyzése a buszon, ugyanazzal
+        // a thaw → jegyez → tick → freeze sorrenddel, mint a CLI `dream`
+        // ága és a loop.sh `state-bus tick`. A számlálók mellett a
+        // találatokból mérhető mezők is mozognak (CONFIDENCE / FOCUS /
+        // COHERENCE, MEM_HITS / MEM_MISSES, MEM_TOTAL, MEM_DEPTH).
+        // NO_LEARN alatt nem jegyzünk: a mérés nem írhat tanulási
+        // állapotot — ugyanaz a kapu, mint a hebbian/mirror mentéseknél.
+        // A busz írási hibája csak stderr-re megy, a recall eredményét
+        // nem rontja el. A top-k lista és a sorrend itt már kész, a
+        // jegyzés vissza nem ír bele.
+        if !crate::no_learn::enabled() {
+            let outcome = crate::spine_bus::RecallOutcome {
+                hits: shown_hits.len() as u32,
+                strengths: shown_hits
+                    .iter()
+                    .map(|(dist, _)| 1.0 / (1.0 + dist))
+                    .collect(),
+                top,
+                max_depth: shown_hits.iter().map(|(_, depth)| *depth as u32).max(),
+                total_blocks: reader.block_count as u32,
+                hebbian_energy: hebbian_snapshot.map(|(e, _)| e),
+                hebbian_blocks: hebbian_snapshot.map(|(_, b)| b),
+                colony_active: colony_snapshot.map(|(a, _)| a),
+                colony_pulses: colony_snapshot.map(|(_, p)| p),
+            };
+            if let Err(e) = crate::spine_bus::SpineBus::record_recall(
+                &crate::spine_bus::SpineBus::bus_path(output_dir),
+                &outcome,
+            ) {
+                eprintln!("spine-bus: recall record failed: {e}");
+            }
+        }
+
         Ok(output)
     })?
 }
@@ -2152,8 +2498,25 @@ fn tool_dream(config: &Config, _args: &Value) -> Result<String, String> {
         config.index.max_blocks,
         config.index.protect_min_importance,
     ) {
-        Ok(cycle) => Ok(format!(
-            "Dream consolidation complete:\n\
+        Ok(cycle) => {
+            // Spine-busz: az álom-ciklus jegyzése (DREAM_CYCLES +1,
+            // DREAM_ACTIVE = 1, DREAM_LAST_MS = most, DREAM_TEXT az
+            // utolsó reverie-bejegyzésből, DREAM_CONFIDENCE a ciklus
+            // erősítési arányából), tick + freeze — ugyanaz, mint a
+            // CLI `dream` ágában. A busz hibája csak stderr-re megy.
+            if let Err(e) = crate::spine_bus::SpineBus::record_dream_cycle_with(
+                &crate::spine_bus::SpineBus::bus_path(output_dir),
+                &crate::spine_bus::DreamOutcome {
+                    confidence: crate::spine_bus::SpineBus::dream_confidence_from_cycle(
+                        cycle.strengthened_pairs,
+                        cycle.pruned_pairs,
+                    ),
+                },
+            ) {
+                eprintln!("spine-bus: dream record failed: {e}");
+            }
+            Ok(format!(
+                "Mira's dream consolidation complete:\n\
              Duration: {}ms\n\
              Replayed fingerprints: {}\n\
              Strengthened pairs: {}\n\
@@ -2161,15 +2524,16 @@ fn tool_dream(config: &Config, _args: &Value) -> Result<String, String> {
              Pruned activations: {}\n\
              Consolidated patterns: {}\n\
              Energy: {:.3} -> {:.3}",
-            cycle.duration_ms,
-            cycle.replayed_fingerprints,
-            cycle.strengthened_pairs,
-            cycle.pruned_pairs,
-            cycle.pruned_activations,
-            cycle.consolidated_patterns,
-            cycle.energy_before,
-            cycle.energy_after,
-        )),
+                cycle.duration_ms,
+                cycle.replayed_fingerprints,
+                cycle.strengthened_pairs,
+                cycle.pruned_pairs,
+                cycle.pruned_activations,
+                cycle.consolidated_patterns,
+                cycle.energy_before,
+                cycle.energy_after,
+            ))
+        }
         Err(e) => Err(format!("Dream consolidation failed: {}", e)),
     }
 }
@@ -2189,11 +2553,26 @@ fn tool_session_context(config: &Config, args: &Value) -> Result<String, String>
     // Store the conversation context
     let tagged = format!("[SESSION_CONTEXT] {}", context);
     store_memory(config, &tagged, "session", 7)?;
+    let mut stored_count: u32 = 1;
 
     // If summary provided, store it in long_term
     if !summary.is_empty() {
         let summary_tagged = format!("[SESSION_SUMMARY] {}", summary);
         store_memory(config, &summary_tagged, "long_term", 6)?;
+        stored_count += 1;
+    }
+
+    // Spine-busz: a store jegyzése (MEM_STORES += n). A réteg itt
+    // vegyes (session + esetleg long_term), ezért ACTIVE_LAYER-t nem írunk.
+    if let Err(e) = crate::spine_bus::SpineBus::record_store(
+        &crate::spine_bus::SpineBus::bus_path(Path::new(&config.paths.output_dir)),
+        &crate::spine_bus::StoreOutcome {
+            count: stored_count,
+            layer_id: None,
+            depth: None,
+        },
+    ) {
+        eprintln!("spine-bus: store record failed: {e}");
     }
 
     Ok(format!(
@@ -2847,7 +3226,7 @@ fn tool_daydream(config: &Config, args: &Value) -> Result<String, String> {
     };
 
     let mut output = format!(
-        "Daydream (seed: '{}', steps: {}):\n\n",
+        "Mira's daydream (seed: '{}', steps: {}):\n\n",
         crate::safe_truncate(&seed_text, 50),
         steps
     );
@@ -3140,6 +3519,265 @@ fn tool_links(config: &Config, args: &Value) -> Result<String, String> {
     Ok(output)
 }
 
+// ─── Code Memory Tools ────────────────────────────────────────────────────
+// The `code` CLI subcommand (src/main.rs `Cmd::Code`) was the only surface
+// for `code_memory` — no MCP tool could reach it. These four tools expose
+// the same store/recall/symbol/stats operations over MCP stdio.
+// NOTE: this is the flat code *memory* (entries + symbol/project indexes),
+// not a code *graph*: there are no call/dependency edges between entries.
+// A real call-graph / module-graph extractor does not exist in this repo.
+
+fn parse_code_entry_type(s: &str) -> crate::code_memory::CodeEntryType {
+    use crate::code_memory::CodeEntryType;
+    match s.to_lowercase().as_str() {
+        "function" | "fn" => CodeEntryType::Function,
+        "type" | "struct" | "class" => CodeEntryType::Type,
+        "import" => CodeEntryType::Import,
+        "error" | "err" | "errorsolution" => CodeEntryType::ErrorSolution,
+        "config" => CodeEntryType::Config,
+        "dependency" | "dep" => CodeEntryType::Dependency,
+        "convention" => CodeEntryType::Convention,
+        "structure" => CodeEntryType::Structure,
+        _ => CodeEntryType::Note,
+    }
+}
+
+fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(|v| v.as_str())
+}
+
+fn arg_str_list(args: &Value, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn tool_code_store(config: &Config, args: &Value) -> Result<String, String> {
+    use crate::code_memory::CodeMemory;
+    let title = arg_str(args, "title").ok_or("Missing required parameter: title")?;
+    let entry_type = parse_code_entry_type(arg_str(args, "type").unwrap_or("note"));
+    let code = arg_str(args, "code").unwrap_or("");
+    let file = arg_str(args, "file").unwrap_or("");
+    let language = arg_str(args, "language").unwrap_or("rust");
+    let project = arg_str(args, "project").unwrap_or("default");
+
+    // Enforcement gate (daily path): code memory is a store too.
+    gate_mcp_action(
+        config,
+        "memory_code_store",
+        "code",
+        "mcp/memory_code_store",
+        title,
+        args,
+    )?;
+
+    let output_dir = Path::new(&config.paths.output_dir);
+    let code_mem = CodeMemory::load_or_init(output_dir);
+
+    // Error-solution pairs go through the dedicated store, like the CLI --error flag.
+    if entry_type == crate::code_memory::CodeEntryType::ErrorSolution {
+        if let Some(solution) = arg_str(args, "solution") {
+            let id = code_mem.store_error_solution(title, solution, file, language, project);
+            code_mem
+                .save(output_dir)
+                .map_err(|e| format!("Failed to save code memory: {}", e))?;
+            return Ok(format!("Stored error-solution #{}: {}", id, title));
+        }
+    }
+
+    let id = code_mem.store(
+        entry_type.clone(),
+        title,
+        code,
+        file,
+        language,
+        project,
+        arg_str_list(args, "symbols"),
+        arg_str_list(args, "tags"),
+    );
+    code_mem
+        .save(output_dir)
+        .map_err(|e| format!("Failed to save code memory: {}", e))?;
+    Ok(format!(
+        "Stored code entry #{} [{}]: {}",
+        id, entry_type, title
+    ))
+}
+
+fn tool_code_recall(config: &Config, args: &Value) -> Result<String, String> {
+    use crate::code_memory::{CodeMemory, CodeQuery};
+    let query = arg_str(args, "query").ok_or("Missing required parameter: query")?;
+    let k = args.get("k").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
+
+    let output_dir = Path::new(&config.paths.output_dir);
+    let code_mem = CodeMemory::load_or_init(output_dir);
+    let results = code_mem.recall(&CodeQuery {
+        query: query.to_string(),
+        language: arg_str(args, "language").map(|s| s.to_string()),
+        entry_type: arg_str(args, "entry_type").map(parse_code_entry_type),
+        project: arg_str(args, "project").map(|s| s.to_string()),
+        file: arg_str(args, "file").map(|s| s.to_string()),
+        k,
+    });
+    if results.is_empty() {
+        return Ok("No code entries found".to_string());
+    }
+    let mut out = String::new();
+    for e in &results {
+        out.push_str(&format!(
+            "  #{} [{}] {} — {} ({}:{})\n",
+            e.id, e.entry_type, e.title, e.file_path, e.language, e.project
+        ));
+    }
+    Ok(out)
+}
+
+fn tool_code_symbol(config: &Config, args: &Value) -> Result<String, String> {
+    use crate::code_memory::CodeMemory;
+    let symbol = arg_str(args, "symbol").ok_or("Missing required parameter: symbol")?;
+    let output_dir = Path::new(&config.paths.output_dir);
+    let code_mem = CodeMemory::load_or_init(output_dir);
+    let results = code_mem.recall_by_symbol(symbol);
+    if results.is_empty() {
+        return Ok(format!("Symbol '{}' not found in code memory", symbol));
+    }
+    let mut out = format!("Symbol '{}' in {} entries:\n", symbol, results.len());
+    for e in &results {
+        out.push_str(&format!(
+            "  #{} [{}] {} — {}\n",
+            e.id, e.entry_type, e.title, e.file_path
+        ));
+    }
+    Ok(out)
+}
+
+fn tool_code_stats(config: &Config) -> Result<String, String> {
+    use crate::code_memory::CodeMemory;
+    let output_dir = Path::new(&config.paths.output_dir);
+    let code_mem = CodeMemory::load_or_init(output_dir);
+    let (total, errors, projects) = code_mem.stats();
+    let mut out = format!(
+        "Code memory entries: {}, error-solutions: {}\n",
+        total, errors
+    );
+    for (p, c) in &projects {
+        out.push_str(&format!("  {}: {}\n", p, c));
+    }
+    Ok(out)
+}
+
+/// `memory_code_graph`: index the static Rust call/import graph
+/// (incremental) or query it. Indexing mutates `code_graph.bin`, so the
+/// `index` action goes through the enforcement gate like any other store;
+/// the query actions are read-only.
+fn tool_code_graph(config: &Config, args: &Value) -> Result<String, String> {
+    use crate::code_graph::CodeGraph;
+    let action = arg_str(args, "action").ok_or("Missing required parameter: action")?;
+    let output_dir = Path::new(&config.paths.output_dir);
+    let mut graph = CodeGraph::load_or_init(output_dir);
+    match action {
+        "index" => {
+            let path = arg_str(args, "path").ok_or("Missing required parameter: path")?;
+            gate_mcp_action(
+                config,
+                "memory_code_graph",
+                "code",
+                "mcp/memory_code_graph",
+                path,
+                args,
+            )?;
+            let (parsed, skipped, dropped) = graph.index_path(Path::new(path))?;
+            graph
+                .save(output_dir)
+                .map_err(|e| format!("Failed to save code graph: {e}"))?;
+            let (nodes, edges, symbols, modules) = graph.stats();
+            Ok(format!(
+                "Indexed {path}: {parsed} parsed, {skipped} unchanged, {dropped} dropped — {nodes} nodes ({symbols} symbols, {modules} modules), {edges} edges"
+            ))
+        }
+        "callers" => {
+            let symbol = arg_str(args, "symbol").ok_or("Missing required parameter: symbol")?;
+            let results = graph.callers_of(symbol);
+            if results.is_empty() {
+                return Ok(format!("No callers of '{symbol}' in the code graph"));
+            }
+            let mut out = format!("Callers of '{symbol}':\n");
+            for (node, weight) in &results {
+                out.push_str(&format!(
+                    "  {} x{} — {} ({}:{})\n",
+                    node.name, weight, node.module, node.file, node.line
+                ));
+            }
+            Ok(out)
+        }
+        "callees" => {
+            let symbol = arg_str(args, "symbol").ok_or("Missing required parameter: symbol")?;
+            let results = graph.callees_of(symbol);
+            if results.is_empty() {
+                return Ok(format!("'{symbol}' calls nothing known in the code graph"));
+            }
+            let mut out = format!("'{symbol}' calls:\n");
+            for (node, weight) in &results {
+                out.push_str(&format!(
+                    "  {} x{}{} — {} ({}:{})\n",
+                    node.name,
+                    weight,
+                    if node.external { " [external]" } else { "" },
+                    node.module,
+                    node.file,
+                    node.line
+                ));
+            }
+            Ok(out)
+        }
+        "deps" => {
+            let module = arg_str(args, "module").ok_or("Missing required parameter: module")?;
+            let results = graph.module_dependencies(module);
+            if results.is_empty() {
+                return Ok(format!("Module '{module}' has no recorded dependencies"));
+            }
+            let mut out = format!("'{module}' depends on:\n");
+            for (node, weight) in &results {
+                out.push_str(&format!(
+                    "  {} x{} — {}\n",
+                    node.module,
+                    weight,
+                    if node.external { "external" } else { "in-tree" }
+                ));
+            }
+            Ok(out)
+        }
+        "cycles" => {
+            let found = graph.find_cycles();
+            if found.is_empty() {
+                return Ok("No circular module dependencies".to_string());
+            }
+            let mut out = format!(
+                "{} circular module dependenc{}:\n",
+                found.len(),
+                if found.len() == 1 { "y" } else { "ies" }
+            );
+            for cycle in &found {
+                out.push_str(&format!("  {}\n", cycle.join(" → ")));
+            }
+            Ok(out)
+        }
+        "stats" => {
+            let (nodes, edges, symbols, modules) = graph.stats();
+            Ok(format!(
+                "Code graph nodes: {nodes}, edges: {edges}, symbols: {symbols}, modules: {modules}, files: {}",
+                graph.file_count()
+            ))
+        }
+        other => Err(format!("Unknown code graph action: {other}")),
+    }
+}
+
 // ─── Fingerprint Tool ───────────────────────────────
 
 fn tool_fingerprint(config: &Config, _args: &Value) -> Result<String, String> {
@@ -3172,12 +3810,12 @@ fn tool_dream_log(config: &Config, args: &Value) -> Result<String, String> {
     let log_path = output_dir.join("dream_log.bin");
 
     if !log_path.exists() {
-        return Ok("No dream log found — run 'dream' first.".to_string());
+        return Ok("No dream log found — run Mira's 'dream' first.".to_string());
     }
 
     let data = std::fs::read(&log_path).unwrap_or_default();
     if data.len() < 4 {
-        return Ok("Dream log is empty.".to_string());
+        return Ok("Mira's dream log is empty.".to_string());
     }
 
     // Parse dream log entries (simple binary format: count + entries)
@@ -3186,7 +3824,7 @@ fn tool_dream_log(config: &Config, args: &Value) -> Result<String, String> {
     let shown = count.min(k);
 
     let mut output = format!(
-        "Dream Log — {} cycles recorded, showing last {}:\n\n",
+        "Mira's Dream Log — {} cycles recorded, showing last {}:\n\n",
         count, shown
     );
     for i in (count - shown)..count {
@@ -3452,12 +4090,38 @@ fn tool_store_data(config: &Config, args: &Value) -> Result<String, String> {
         .ok_or("Missing: pairs")?;
     let importance = args.get("importance").and_then(|v| v.as_u64()).unwrap_or(5) as u8;
 
+    // Enforcement gate (daily path): bulk store to long_term, same rule as
+    // `memory_store` — one decision for the whole batch, before the first pair.
+    gate_mcp_action(
+        config,
+        "memory_store_data",
+        "long_term",
+        "mcp/memory_store_data",
+        &format!("{} data pairs", pairs.len()),
+        args,
+    )?;
+
     let mut stored = Vec::new();
     for (key, val) in pairs {
         let val_str = val.as_str().unwrap_or("");
         let text = format!("[DATA] {} = {}", key, val_str);
         store_memory(config, &text, "long_term", importance)?;
         stored.push(format!("{} = {}", key, val_str));
+    }
+
+    // Spine-busz: egy jegyzés az összes tárolt párra (MEM_STORES += n,
+    // ACTIVE_LAYER = long_term). A mélység vegyes szövegeknél nem mérhető.
+    if !stored.is_empty() {
+        if let Err(e) = crate::spine_bus::SpineBus::record_store(
+            &crate::spine_bus::SpineBus::bus_path(Path::new(&config.paths.output_dir)),
+            &crate::spine_bus::StoreOutcome {
+                count: stored.len() as u32,
+                layer_id: Some(crate::layer_to_id("long_term") as u32),
+                depth: None,
+            },
+        ) {
+            eprintln!("spine-bus: store record failed: {e}");
+        }
     }
 
     Ok(format!(
@@ -3536,7 +4200,7 @@ fn tool_autonomous(config: &Config, args: &Value) -> Result<String, String> {
     let (qx, qy, qz) = crate::content_coords(&seed, "associative");
     let config_clone = config.clone();
     let daydream_results = reader.look(&config_clone, qx, qy, qz, 3, 3);
-    output.push_str("Daydream:\n");
+    output.push_str("Mira's daydream:\n");
     for (dist, idx, _) in daydream_results.iter().take(3) {
         let text = reader.text(*idx);
         output.push_str(&format!(
@@ -3630,7 +4294,7 @@ mod tests {
                 core_memory_freshness: true,
                 core_memory_prefer_confirmed: true,
                 emotional_bias_weight: 0.0,
-                emotion_21d_weight: 0.0,
+                emotion_21d_weight: 0.3,
             },
             memory_layers: crate::config::MemoryLayers {
                 layers: vec![
@@ -4080,5 +4744,111 @@ mod tests {
             Err(e) => e,
         };
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    // ── Test: code memory tools (wired to MCP, 2026-12-10) ────────────────
+
+    fn code_test_config() -> (Config, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = test_config();
+        config.paths.output_dir = dir.path().to_string_lossy().to_string();
+        // tools/list must show the read tools: use a non-read-only config.
+        config.hooks.read_only = false;
+        config.hooks.write_enabled = true;
+        (config, dir)
+    }
+
+    #[test]
+    fn test_code_tools_listed_in_tools_list() {
+        let (config, _dir) = code_test_config();
+        let response = handle_tools_list(&serde_json::json!("test"), &config);
+        let tools = response["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        for name in [
+            "memory_code_store",
+            "memory_code_recall",
+            "memory_code_symbol",
+            "memory_code_stats",
+        ] {
+            assert!(names.contains(&name), "tools/list must include {}", name);
+        }
+    }
+
+    #[test]
+    fn test_code_store_hidden_in_read_only_mode() {
+        let (mut config, _dir) = code_test_config();
+        config.hooks.read_only = true;
+        let response = handle_tools_list(&serde_json::json!("test"), &config);
+        let tools = response["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(
+            !names.contains(&"memory_code_store"),
+            "memory_code_store must be hidden in read-only mode"
+        );
+        // Read-only code tools stay visible.
+        assert!(names.contains(&"memory_code_recall"));
+        assert!(names.contains(&"memory_code_symbol"));
+        assert!(names.contains(&"memory_code_stats"));
+    }
+
+    #[test]
+    fn test_code_store_recall_symbol_roundtrip() {
+        let (config, _dir) = code_test_config();
+        let stored = tool_code_store(
+            &config,
+            &serde_json::json!({
+                "type": "function",
+                "title": "parse_query",
+                "code": "fn parse_query(s: &str) {}",
+                "file": "src/query.rs",
+                "language": "rust",
+                "project": "microscope",
+                "symbols": ["parse_query"],
+                "tags": ["parser"]
+            }),
+        )
+        .unwrap();
+        assert!(stored.contains("Stored code entry #1"), "{}", stored);
+
+        let recalled = tool_code_recall(
+            &config,
+            &serde_json::json!({ "query": "parse_query", "k": 5 }),
+        )
+        .unwrap();
+        assert!(recalled.contains("parse_query"), "{}", recalled);
+
+        let by_symbol =
+            tool_code_symbol(&config, &serde_json::json!({ "symbol": "parse_query" })).unwrap();
+        assert!(by_symbol.contains("1 entries"), "{}", by_symbol);
+
+        let stats = tool_code_stats(&config).unwrap();
+        assert!(stats.contains("entries: 1"), "{}", stats);
+        assert!(stats.contains("microscope: 1"), "{}", stats);
+
+        // A fresh load from disk sees the same entry (persistence round-trip).
+        let recalled2 = tool_code_recall(
+            &config,
+            &serde_json::json!({ "query": "parse_query", "project": "microscope" }),
+        )
+        .unwrap();
+        assert!(recalled2.contains("parse_query"), "{}", recalled2);
+    }
+
+    #[test]
+    fn test_code_store_error_solution_pair() {
+        let (config, _dir) = code_test_config();
+        let stored = tool_code_store(
+            &config,
+            &serde_json::json!({
+                "type": "error",
+                "title": "borrow checker E0502",
+                "file": "src/main.rs",
+                "solution": "split the borrow into two scopes"
+            }),
+        )
+        .unwrap();
+        assert!(stored.contains("error-solution"), "{}", stored);
+        let stats = tool_code_stats(&config).unwrap();
+        assert!(stats.contains("error-solutions: 1"), "{}", stats);
     }
 }

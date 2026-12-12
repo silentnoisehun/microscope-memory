@@ -643,10 +643,17 @@ pub fn build_embedding_index(
     let mut skipped_short = 0usize;
     let mut skipped_unencodable = 0usize;
     let mut skipped_mojibake = 0usize;
+    let mut skipped_reverie = 0usize;
     let mut qualifying = Vec::new();
     for i in 0..total_blocks {
         let h = reader.header(i);
         if h.depth > max_depth {
+            continue;
+        }
+        // Reverie-blokk soha nem kap vektort: a szemantikus út sem érheti
+        // el tényként, akkor sem, ha a migráció bélyegezte meg.
+        if h.is_reverie() {
+            skipped_reverie += 1;
             continue;
         }
         match quality_gate(reader.text(i), min_chars) {
@@ -656,10 +663,10 @@ pub fn build_embedding_index(
             EmbedVerdict::Mojibake => skipped_mojibake += 1,
         }
     }
-    if skipped_short + skipped_unencodable + skipped_mojibake > 0 {
+    if skipped_short + skipped_unencodable + skipped_mojibake + skipped_reverie > 0 {
         println!(
-            "  Embedding quality gate: -{} short (<{} chars), -{} unencodable, -{} mojibake",
-            skipped_short, min_chars, skipped_unencodable, skipped_mojibake
+            "  Embedding quality gate: -{} short (<{} chars), -{} unencodable, -{} mojibake, -{} reverie",
+            skipped_short, min_chars, skipped_unencodable, skipped_mojibake, skipped_reverie
         );
     }
 

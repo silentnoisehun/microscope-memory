@@ -130,6 +130,23 @@ impl TemporalArchetypeState {
             .unwrap_or(1.0)
     }
 
+    /// Temporal boost, but only for a proven profile: `Some(boost)` when
+    /// the archetype has at least `MIN_ACTIVATIONS` recorded activations,
+    /// `None` otherwise (no profile, or too few activations to trust).
+    ///
+    /// `boost()` returns 1.0 (neutral) in both unproven cases, which is
+    /// indistinguishable from "peaking right now" — ranking must not hand
+    /// an unproven archetype's blocks the same boost as a proven peak.
+    /// Ranking callers use this method; display code keeps `boost()`.
+    pub fn boost_if_proven(&self, archetype_id: u32) -> Option<f32> {
+        let window = current_time_window();
+        self.profiles
+            .iter()
+            .find(|p| p.archetype_id == archetype_id)
+            .filter(|p| p.total_activations >= MIN_ACTIVATIONS)
+            .map(|p| p.temporal_boost(window))
+    }
+
     /// Save to binary.
     pub fn save(&self, output_dir: &Path) -> Result<(), String> {
         save_temporal(&output_dir.join("temporal_archetypes.bin"), &self.profiles)

@@ -294,6 +294,55 @@ fn phase_summary() -> Vec<(&'static str, f64, u32)> {
     out
 }
 
+/// Enforcement gate for the daily CLI path (`store`, `recall`).
+///
+/// Returns `Ok(())` when the action is in A_t^valid (allowed, or overridden
+/// with a documented justification). Anything else — a `Blocked` decision,
+/// a faulty-attribution rejection, or a gate that cannot be loaded cleanly —
+/// is `Err`, and the caller must not run the action. The read-only
+/// `[hooks]` mode and `NO_LEARN` are untouched by this: read-only still
+/// rejects writes before this point in the MCP path, and `NO_LEARN` still
+/// skips the learning writes after a recall that the gate allowed.
+fn gate_cli_action(
+    config: &Config,
+    action: &str,
+    scope: &str,
+    provenance: &str,
+    content: &str,
+    actor: &str,
+    justification: Option<&str>,
+) -> Result<(), String> {
+    use microscope_memory::enforcement::{
+        daily_event, decide_daily_action, decide_daily_action_readonly, Decision,
+    };
+    let mut event = daily_event(action, scope, provenance, content);
+    event.actor = actor.to_string();
+    // NO_LEARN recall must not write any file — not even the audit
+    // chain (see `decide_daily_action_readonly`): decide in memory
+    // only. The block still applies; only the record is skipped.
+    let decision = if action == "memory_recall" && microscope_memory::no_learn::enabled() {
+        decide_daily_action_readonly(
+            std::path::Path::new(&config.paths.output_dir),
+            &event,
+            justification,
+        )
+    } else {
+        decide_daily_action(
+            std::path::Path::new(&config.paths.output_dir),
+            &event,
+            justification,
+        )
+    }
+    .map_err(|e| format!("enforcement gate unavailable (fail-closed): {e}"))?;
+    match decision {
+        Decision::Allowed { .. } | Decision::Overridden { .. } => Ok(()),
+        Decision::Blocked { reason, .. } => Err(format!("blocked by enforcement gate: {reason}")),
+        Decision::AttributionError { reason } => {
+            Err(format!("enforcement gate rejected the action: {reason}"))
+        }
+    }
+}
+
 fn recall(config: &Config, query: &str, k: usize) {
     // Fresh context per invocation: behaviour is exactly the old
     // load-everything-then-save-everything flow. Loop/server callers should
@@ -367,14 +416,32 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
         }
     }
 
+    // Attention signals — all real values, computed before ranking so
+    // they can actually steer it (they used to be hard-coded 0.0 here):
+    // - emotional_intensity: the stronger of the emotional-state ring
+    //   (the same source MCP uses) and the persistent 21D mood. The ring
+    //   is currently fed only by daydream, so on the live corpus it is
+    //   neutral and the 21D state carries the signal; see open gaps.
+    // - pattern_confidence: strongest crystallized ThoughtGraph pattern
+    //   ending in this query (0.0 = no pattern predicts this query).
+    // - archetype_match_score: nearest archetype centroid to the query
+    //   coordinates, strength-weighted (0.0 = no archetype in range;
+    //   also 0.0 on the live corpus, which has no archetypes yet).
+    let query_hash = microscope_memory::hebbian::query_hash(query);
+    let emotional_intensity = ctx
+        .esr
+        .intensity()
+        .max(microscope_memory::emotional_21d::intensity(
+            &ctx.emotion_21d,
+        ));
     let attn_signals = microscope_memory::attention::AttentionSignals {
         query_length: query.len(),
         emotional_energy,
-        emotional_intensity: 0.0,
+        emotional_intensity,
         session_depth: tg_pre.current_path().len(),
-        pattern_confidence: 0.0, // updated below after pattern boost
+        pattern_confidence: tg_pre.pattern_confidence(query_hash),
         cache_hit_rate: pc_pre.stats.hit_rate(),
-        archetype_match_score: 0.0, // updated below after archetype match
+        archetype_match_score: ctx.archetypes.match_query(qx, qy, qz),
     };
     let attn = attention.compute_attention(&attn_signals);
 
@@ -389,11 +456,13 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
     );
 
     // === 21D Emotional State warp: add wave-based bias from stored state ===
-    let (qx, qy, qz) = if config.search.emotion_21d_weight > 0.0 {
+    // Weight comes from config (default 0.3), overridable per-run with
+    // MICROSCOPE_EMOTION_21D_WEIGHT (0 = off) for A/B measurement.
+    let w21 = microscope_memory::emotional_21d::effective_weight(config.search.emotion_21d_weight);
+    let (qx, qy, qz) = if w21 > 0.0 {
         // (from ctx — the per-call file read is gone)
         let state: &microscope_memory::emotional_21d::EmotionalState21D = &ctx.emotion_21d;
         let (edx, edy, edz) = microscope_memory::emotional_21d::emotion_21d_bias(state);
-        let w21 = config.search.emotion_21d_weight;
         (qx + edx * w21, qy + edy * w21, qz + edz * w21)
     } else {
         (qx, qy, qz)
@@ -529,6 +598,29 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
         t0.elapsed().as_secs_f64() * 1000.0 - t_mark,
     );
     t_mark = t0.elapsed().as_secs_f64() * 1000.0;
+
+    // ─── Temporal + Mirror boosts ──
+    // Both used to be computed only after the ranking and merely printed,
+    // so they could never move a result. They are applied here, before the
+    // final sort, from past state only (this recall's own resonance and
+    // temporal activation are recorded below, in the learn phase, and
+    // affect the next recall). Env switches: MICROSCOPE_TEMPORAL_BOOST
+    // (default 0.20) and MICROSCOPE_MIRROR_BOOST (default 0.0 = off, see
+    // retrieval::apply_temporal_mirror_boosts for the measured reason).
+    let (n_temporal, n_mirror) = microscope_memory::retrieval::apply_temporal_mirror_boosts(
+        &mut all_results,
+        &ctx.archetypes,
+        &ctx.temporal,
+        &ctx.mirror,
+    );
+    if n_temporal > 0 || n_mirror > 0 {
+        println!(
+            "  {} {} blocks boosted by temporal archetype, {} by mirror resonance",
+            "BOOST:".yellow(),
+            n_temporal,
+            n_mirror
+        );
+    }
 
     let mut seen = std::collections::HashSet::new();
     all_results.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -2415,6 +2507,142 @@ async fn async_main() {
                 }
             }
         }
+        Cmd::CodeGraph {
+            index,
+            callers,
+            callees,
+            deps,
+            cycles,
+            stats,
+        } => {
+            use microscope_memory::code_graph::CodeGraph;
+
+            let output_dir = std::path::Path::new(&config.paths.output_dir);
+            let mut graph = CodeGraph::load_or_init(output_dir);
+
+            if let Some(path) = index {
+                let root = std::path::Path::new(&path);
+                match graph.index_path(root) {
+                    Ok((parsed, skipped, dropped)) => {
+                        if let Err(e) = graph.save(output_dir) {
+                            eprintln!("  {} save code graph: {}", "ERR".red(), e);
+                            std::process::exit(1);
+                        }
+                        let (nodes, edges, symbols, modules) = graph.stats();
+                        println!(
+                            "  {} indexed {}: {} parsed, {} unchanged, {} dropped — {} nodes ({} symbols, {} modules), {} edges",
+                            "GRAPH".cyan().bold(),
+                            path,
+                            parsed,
+                            skipped,
+                            dropped,
+                            nodes,
+                            symbols,
+                            modules,
+                            edges
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("  {} code graph index: {}", "ERR".red(), e);
+                        std::process::exit(1);
+                    }
+                }
+            }
+
+            if let Some(name) = callers {
+                let results = graph.callers_of(&name);
+                if results.is_empty() {
+                    println!("  {} no callers of '{}'", "INFO".yellow(), name);
+                } else {
+                    println!("  {} callers of '{}':", "GRAPH".cyan().bold(), name);
+                    for (node, weight) in &results {
+                        println!(
+                            "    {} x{} — {} ({}:{})",
+                            node.name.yellow(),
+                            weight,
+                            node.module,
+                            node.file,
+                            node.line
+                        );
+                    }
+                }
+            }
+
+            if let Some(name) = callees {
+                let results = graph.callees_of(&name);
+                if results.is_empty() {
+                    println!("  {} '{}' calls nothing known", "INFO".yellow(), name);
+                } else {
+                    println!("  {} '{}' calls:", "GRAPH".cyan().bold(), name);
+                    for (node, weight) in &results {
+                        let ext = if node.external { " [external]" } else { "" };
+                        println!(
+                            "    {} x{}{} — {} ({}:{})",
+                            node.name.yellow(),
+                            weight,
+                            ext,
+                            node.module,
+                            node.file,
+                            node.line
+                        );
+                    }
+                }
+            }
+
+            if let Some(module) = deps {
+                let results = graph.module_dependencies(&module);
+                if results.is_empty() {
+                    println!(
+                        "  {} module '{}' has no recorded dependencies",
+                        "INFO".yellow(),
+                        module
+                    );
+                } else {
+                    println!("  {} '{}' depends on:", "GRAPH".cyan().bold(), module);
+                    for (node, weight) in &results {
+                        println!(
+                            "    {} x{} — {}",
+                            node.module.yellow(),
+                            weight,
+                            if node.external { "external" } else { "in-tree" }
+                        );
+                    }
+                }
+            }
+
+            if cycles {
+                let found = graph.find_cycles();
+                if found.is_empty() {
+                    println!(
+                        "  {} no circular module dependencies",
+                        "GRAPH".cyan().bold()
+                    );
+                } else {
+                    println!(
+                        "  {} {} circular module dependenc{}:",
+                        "GRAPH".cyan().bold(),
+                        found.len(),
+                        if found.len() == 1 { "y" } else { "ies" }
+                    );
+                    for cycle in &found {
+                        println!("    {}", cycle.join(" → "));
+                    }
+                }
+            }
+
+            if stats {
+                let (nodes, edges, symbols, modules) = graph.stats();
+                println!(
+                    "  {} nodes: {}, edges: {}, symbols: {}, modules: {}, files: {}",
+                    "GRAPH".cyan().bold(),
+                    nodes,
+                    edges,
+                    symbols,
+                    modules,
+                    graph.file_count()
+                );
+            }
+        }
         Cmd::Implicit {
             show,
             practice,
@@ -4269,73 +4497,154 @@ async fn async_main() {
             source,
             confidence,
             supersedes,
+            override_justification,
+            actor,
+            reverie,
         } => {
-            if let Err(e) = crate::reader::store_memory_with_status(
+            // Enforcement gate (daily path): a commitment forbidding
+            // `memory_store` in this layer hard-blocks the store before
+            // anything is written (append log, atom, spine-bus tick).
+            if let Err(e) = gate_cli_action(
                 &config,
-                &text,
+                "memory_store",
                 &layer,
-                importance,
-                status.as_deref(),
-                None,
+                "cli/store",
+                microscope_memory::safe_truncate(&text, 200).as_str(),
+                &actor,
+                override_justification.as_deref(),
             ) {
-                eprintln!("  {} store: {}", "ERR".red(), e);
+                eprintln!("  {} {}", "ERR".red(), e);
                 std::process::exit(1);
             }
-
-            let kind = microscope_memory::memory_atom::AtomKind::parse(&kind)
-                .unwrap_or(microscope_memory::memory_atom::AtomKind::Observation);
-            let supersedes_id = supersedes.as_deref().and_then(parse_atom_id_hex);
-            let atom = match microscope_memory::memory_atom::record_atom(
-                Path::new(&config.paths.output_dir),
-                &config.project_id.0,
-                &text,
-                kind,
-                subject.as_deref().unwrap_or(""),
-                &source,
-                confidence,
-                supersedes_id,
-            ) {
-                Ok(a) => a,
-                Err(e) => {
-                    eprintln!("  {} memory atom: {}", "ERR".red(), e);
+            if reverie {
+                // Dream store: provenance bit only, no atom, no emotion
+                // episode — a dream must not become a fact by any side channel.
+                if let Err(e) =
+                    crate::reader::store_memory_reverie(&config, &text, &layer, importance)
+                {
+                    eprintln!("  {} store: {}", "ERR".red(), e);
                     std::process::exit(1);
                 }
-            };
-            println!(
-                "  {} atom={} kind={} relation={}",
-                "ATOM".cyan().bold(),
-                atom.id_hex(),
-                atom.kind.as_str(),
-                atom.relation.as_str()
-            );
-
-            // ── Fail-soft emotion extraction side-branch ──
-            // Principle 1: memory is already stored. This is a separate,
-            // fail-soft side-branch that adds emotional context if possible.
-            // If it fails, the memory is still safely stored.
-            let output_dir = std::path::Path::new(&config.paths.output_dir);
-            let extraction = microscope_memory::emotion_extraction::extract_emotion(&text);
-
-            // Principle 3: only create episode if structural signal detected
-            // and confidence is high enough. No fake emotion.
-            if extraction.trigger_is_structural && extraction.detection_confidence >= 0.55 {
-                let mut episode_store =
-                    microscope_memory::emotional_episode::EpisodeStore::load_or_init(output_dir);
-                let gate_config = epistemic_core::gate::GateConfig::default();
-
-                if let Some(episode) =
-                    microscope_memory::emotional_episode::EmotionalEpisode::from_extraction(
-                        episode_store.next_id,
-                        0, // trigger_evidence_id = 0 (text-based, not block-based)
-                        &extraction,
-                        &gate_config,
-                    )
-                {
-                    episode_store.add(episode);
-                    let _ = episode_store.save(output_dir);
+                println!(
+                    "  {} stored as reverie (dream, not fact — no atom, no timeline)",
+                    "DREAM".cyan().bold()
+                );
+            } else {
+                if let Err(e) = crate::reader::store_memory_with_status(
+                    &config,
+                    &text,
+                    &layer,
+                    importance,
+                    status.as_deref(),
+                    None,
+                ) {
+                    eprintln!("  {} store: {}", "ERR".red(), e);
+                    std::process::exit(1);
                 }
             }
+
+            if !reverie {
+                let kind = microscope_memory::memory_atom::AtomKind::parse(&kind)
+                    .unwrap_or(microscope_memory::memory_atom::AtomKind::Observation);
+                let supersedes_id = supersedes.as_deref().and_then(parse_atom_id_hex);
+                let atom = match microscope_memory::memory_atom::record_atom(
+                    Path::new(&config.paths.output_dir),
+                    &config.project_id.0,
+                    &text,
+                    kind,
+                    subject.as_deref().unwrap_or(""),
+                    &source,
+                    confidence,
+                    supersedes_id,
+                ) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        eprintln!("  {} memory atom: {}", "ERR".red(), e);
+                        std::process::exit(1);
+                    }
+                };
+                println!(
+                    "  {} atom={} kind={} relation={}",
+                    "ATOM".cyan().bold(),
+                    atom.id_hex(),
+                    atom.kind.as_str(),
+                    atom.relation.as_str()
+                );
+
+                // ── Fail-soft emotion extraction side-branch ──
+                // Principle 1: memory is already stored. This is a separate,
+                // fail-soft side-branch that adds emotional context if possible.
+                // If it fails, the memory is still safely stored.
+                let output_dir = std::path::Path::new(&config.paths.output_dir);
+                let extraction = microscope_memory::emotion_extraction::extract_emotion(&text);
+
+                // Principle 3: only create episode if structural signal detected
+                // and confidence is high enough. No fake emotion.
+                if extraction.trigger_is_structural && extraction.detection_confidence >= 0.55 {
+                    let mut episode_store =
+                        microscope_memory::emotional_episode::EpisodeStore::load_or_init(
+                            output_dir,
+                        );
+                    // Emotion-modulated gate: the same extraction PAD that feeds
+                    // the episode also modulates the gate — arousal tightens
+                    // the reasoning threshold, |valence| tightens narrative,
+                    // intensity eases the FunctionalToPhenomenological factor
+                    // (see emotional_gate.rs; neutral PAD = defaults).
+                    // Measured 2026-12-10 (probe, since deleted): this never
+                    // changes how many episodes are created — from_extraction
+                    // still returns Some; only gate_passed flips true→false
+                    // for marginal high-arousal episodes (conf <
+                    // 0.50 + 0.15*arousal), which then weigh 0.3 instead of
+                    // 1.0 in aggregate_21d.
+                    let gate_config =
+                        microscope_memory::emotional_gate::EmotionalGateConfig::default()
+                            .modulate(extraction.pad);
+
+                    if let Some(episode) =
+                        microscope_memory::emotional_episode::EmotionalEpisode::from_extraction(
+                            episode_store.next_id,
+                            0, // trigger_evidence_id = 0 (text-based, not block-based)
+                            &extraction,
+                            &gate_config,
+                        )
+                    {
+                        episode_store.add(episode);
+                        let _ = episode_store.save(output_dir);
+                        // ── 21D state sync ──
+                        // The episode is now durable, so rebuild the persistent
+                        // 21D mood from the episode store and save
+                        // emotion_21d.bin — otherwise the next recall would
+                        // still load a forever-zero state. Fail-soft: a sync
+                        // failure must not fail the already-stored memory.
+                        if let Err(e) =
+                            microscope_memory::emotional_21d::EmotionalState21D::sync_from_store(
+                                &episode_store,
+                                &output_dir.join("emotion_21d.bin"),
+                            )
+                        {
+                            eprintln!("  {} emotion_21d sync: {}", "WARN".yellow(), e);
+                        }
+                    }
+                }
+            } // if !reverie: no atom, no emotion episode for a dream
         }
+        Cmd::MigrateReverie => match crate::reader::migrate_reverie(&config) {
+            Ok(outcome) => {
+                println!("  {} reverie migration:", "MIGRATE".cyan().bold());
+                println!(
+                    "    index blocks: {} stamped of {} ({} legacy 32-byte headers skipped — rebuild to MSC4 first)",
+                    outcome.blocks_stamped, outcome.blocks_total, outcome.blocks_skipped_legacy
+                );
+                println!(
+                    "    append log: {} stamped of {} entries (now APv4)",
+                    outcome.append_stamped, outcome.append_total
+                );
+            }
+            Err(e) => {
+                eprintln!("  {} migrate-reverie: {}", "ERR".red(), e);
+                std::process::exit(1);
+            }
+        },
         Cmd::Timeline { window, k } => {
             let path = std::path::Path::new(&config.paths.output_dir).join("timeline.bin");
             let entries = crate::timeline::read_all(&path);
@@ -4426,7 +4735,28 @@ async fn async_main() {
                 print!("{}", text);
             }
         }
-        Cmd::Recall { query, k } => {
+        Cmd::Recall {
+            query,
+            k,
+            override_justification,
+            actor,
+        } => {
+            // Enforcement gate (daily path): recall writes learning state
+            // (see `no_learn`), so a commitment forbidding `memory_recall`
+            // blocks it the same way as a store. Scope is "*": a recall
+            // scans every layer, so only a whole-memory prohibition matches.
+            if let Err(e) = gate_cli_action(
+                &config,
+                "memory_recall",
+                "*",
+                "cli/recall",
+                microscope_memory::safe_truncate(&query, 200).as_str(),
+                &actor,
+                override_justification.as_deref(),
+            ) {
+                eprintln!("  {} {}", "ERR".red(), e);
+                std::process::exit(1);
+            }
             recall(&config, &query, k);
         }
         Cmd::BenchRecall { n, query, k } => {
@@ -4827,6 +5157,551 @@ async fn async_main() {
         Cmd::Spine => {
             // Native MCP server replaces the placeholder binary listener
             microscope_memory::mcp::run(config);
+        }
+        Cmd::StateBus { action } => {
+            // AURÓRA / HOPE állapot-busz. Külön fájl (state_bus.bin),
+            // külön logika: a CLI recall/store soha nem nyúl ide, csak a
+            // loop.sh hívja a ciklus végén (tick), és ez a parancs sem
+            // olvas/ír memória-blokkot. Az MCP eszközök és a bridge
+            // útvonalai viszont maguk jegyzik a buszt (src/mcp.rs,
+            // src/bridge.rs, src/mcp_http.rs).
+            use microscope_memory::cli::StateBusAction;
+            use microscope_memory::spine_bus::SpineBus;
+            let default_path = Path::new(&config.paths.output_dir)
+                .join(microscope_memory::spine_bus::DEFAULT_FILE_NAME);
+            let resolve = |p: &Option<String>| {
+                p.as_ref()
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| default_path.clone())
+            };
+            match action {
+                StateBusAction::Tick {
+                    path,
+                    recall,
+                    store,
+                    quiet,
+                } => {
+                    let path = resolve(&path);
+                    let mut bus = SpineBus::load_or_new(&path);
+                    if recall {
+                        bus.note_recall();
+                    }
+                    if store {
+                        bus.note_store();
+                    }
+                    bus.tick();
+                    // WaveField: ugyanaz a tick-kör a mezővel is
+                    // (sync_from_spine → tick(1 s) → sync_to_spine),
+                    // majd mentés wave_store.bin-be. Fail-soft: a mező
+                    // hibája nem ronthatja el a busz tickjét — a busz
+                    // már tickelt, a freeze-nek meg kell történnie.
+                    // Egy sikeres recall / store ciklus aktivitás:
+                    // nullázza a mező csend-számlálóját.
+                    let output_dir = std::path::Path::new(&config.paths.output_dir).to_path_buf();
+                    {
+                        use microscope_memory::wavefield::WaveField;
+                        let mut field = WaveField::load_or_init(&output_dir);
+                        if recall || store {
+                            field.note_activity();
+                        }
+                        field.tick_cycle(&mut bus);
+                        if let Err(e) = field.save(&output_dir) {
+                            eprintln!("state-bus tick: wavefield save failed: {e}");
+                        }
+                    }
+                    if let Err(e) = bus.freeze(&path) {
+                        eprintln!("state-bus tick: freeze failed ({}): {}", path.display(), e);
+                        std::process::exit(1);
+                    }
+                    if !quiet {
+                        println!(
+                            "state-bus tick={} recalls={} stores={} file={}",
+                            bus.tick_count(),
+                            bus.mem_recalls(),
+                            bus.mem_stores(),
+                            path.display()
+                        );
+                    }
+                }
+                StateBusAction::Show { path } => {
+                    let path = resolve(&path);
+                    let bus = SpineBus::load_or_new(&path);
+                    println!("state-bus file={} valid={}", path.display(), bus.is_valid());
+                    println!(
+                        "  tick={} timestamp_ms={}",
+                        bus.tick_count(),
+                        bus.timestamp_ms()
+                    );
+                    println!(
+                        "  tension={:.3} focus={:.3} frustration={:.3} confidence={:.3}",
+                        bus.tension(),
+                        bus.focus(),
+                        bus.frustration(),
+                        bus.confidence()
+                    );
+                    println!(
+                        "  psi freq={:.3} phase={:.3} amp={:.3} phi={:.3}",
+                        bus.read_f32(microscope_memory::spine_bus::PSI_FREQUENCY_OFFSET),
+                        bus.read_f32(microscope_memory::spine_bus::PSI_PHASE_OFFSET),
+                        bus.read_f32(microscope_memory::spine_bus::PSI_AMPLITUDE_OFFSET),
+                        bus.read_f32(microscope_memory::spine_bus::PSI_PHI_OFFSET)
+                    );
+                    println!(
+                        "  awareness={:.3} layer={} valence={:.3} arousal={:.3} emotion={} coherence={:.3} identity={:.3}",
+                        bus.awareness(),
+                        bus.active_layer(),
+                        bus.valence(),
+                        bus.arousal(),
+                        bus.emotion_id(),
+                        bus.coherence(),
+                        bus.identity_stability()
+                    );
+                    println!(
+                        "  mem recalls={} stores={} hits={} misses={} total={} depth={} dreams={} genome_ethics={:.3}",
+                        bus.mem_recalls(),
+                        bus.mem_stores(),
+                        bus.mem_hits(),
+                        bus.mem_misses(),
+                        bus.mem_total(),
+                        bus.mem_depth(),
+                        bus.dream_cycles(),
+                        bus.genome_ethics()
+                    );
+                    println!(
+                        "  mem top-1 block={} layer={} depth={} score={:.3} timestamp_ms={} hebbian_energy={:.1} hebbian_blocks={} colony_active={} colony_pulses={}",
+                        bus.mem_block_index(),
+                        bus.mem_layer(),
+                        bus.mem_depth(),
+                        bus.mem_score(),
+                        bus.mem_timestamp(),
+                        bus.hebbian_energy(),
+                        bus.hebbian_blocks(),
+                        bus.colony_active(),
+                        bus.colony_pulses()
+                    );
+                    println!(
+                        "  dream confidence={:.3} active={} last_ms={} text={:?}",
+                        bus.dream_confidence(),
+                        bus.dream_active(),
+                        bus.dream_last_ms(),
+                        bus.dream_text()
+                    );
+                    // WaveField állapot (csak olvasás, nem tickel).
+                    {
+                        use microscope_memory::wavefield::{ChannelId, WaveField};
+                        let output_dir =
+                            std::path::Path::new(&config.paths.output_dir).to_path_buf();
+                        let field = WaveField::load_or_init(&output_dir);
+                        println!(
+                            "  wavefield tick={} emotion={:.3} logic={:.3} security={:.3} voice={:.3} dream={:.3} companion={:.3} health={:.3} frozen={} silence={} heartbeats={}",
+                            field.tick_count,
+                            field.channel(ChannelId::Emotion).amplitude,
+                            field.channel(ChannelId::Logic).amplitude,
+                            field.channel(ChannelId::Security).amplitude,
+                            field.channel(ChannelId::Voice).amplitude,
+                            field.channel(ChannelId::Dream).amplitude,
+                            field.channel(ChannelId::Companion).amplitude,
+                            field.system_health(),
+                            field.is_frozen(),
+                            field.silence_ticks(),
+                            field.heartbeat_pulses(),
+                        );
+                    }
+                    // Társak a busz genome slotjaiból (ledger nélkül is
+                    // látszik: a busz a számok igazsága).
+                    {
+                        use microscope_memory::companions as comp;
+                        use microscope_memory::spine_bus as sb;
+                        let active = bus
+                            .genome_u32(sb::COMPANION_HEADER_SLOT, sb::COMPANION_HDR_ACTIVE_OFFSET);
+                        let total = bus
+                            .genome_u32(sb::COMPANION_HEADER_SLOT, sb::COMPANION_HDR_TOTAL_OFFSET);
+                        println!(
+                            "  companions active={} total_registered={} ledger_seq={}",
+                            active,
+                            total,
+                            bus.genome_u32(sb::COMPANION_HEADER_SLOT, sb::COMPANION_HDR_SEQ_OFFSET)
+                        );
+                        for (slot, status, progress, hb, findings, errors, dseq, acked, _) in
+                            comp::read_bus_slots(&bus)
+                        {
+                            println!(
+                                "    slot={} status={} progress={:.0}% heartbeat_ms={} findings={} errors={} directive_seq={} acked_seq={}",
+                                slot,
+                                comp::CompanionStatus::from_u32(status),
+                                progress * 100.0,
+                                hb,
+                                findings,
+                                errors,
+                                dseq,
+                                acked
+                            );
+                        }
+                    }
+                }
+                StateBusAction::Freeze { path } => {
+                    let path = resolve(&path);
+                    let bus = SpineBus::load_or_new(&path);
+                    bus.freeze(&path).expect("state-bus freeze failed");
+                    println!(
+                        "state-bus frozen tick={} file={}",
+                        bus.tick_count(),
+                        path.display()
+                    );
+                }
+                StateBusAction::Thaw { path } => {
+                    let path = resolve(&path);
+                    match SpineBus::thaw(&path) {
+                        Ok(bus) => println!(
+                            "state-bus thaw ok tick={} file={}",
+                            bus.tick_count(),
+                            path.display()
+                        ),
+                        Err(e) => {
+                            eprintln!("state-bus thaw failed: {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                StateBusAction::Migrate { path } => {
+                    let path = resolve(&path);
+                    let bytes = match std::fs::read(&path) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            eprintln!("state-bus migrate failed: {}", e);
+                            std::process::exit(1);
+                        }
+                    };
+                    if SpineBus::is_v1_bytes(&bytes) {
+                        match SpineBus::migrate_v1(&bytes) {
+                            Some(bus) => {
+                                let recalls = bus.mem_recalls();
+                                let stores = bus.mem_stores();
+                                let dreams = bus.dream_cycles();
+                                let tick = bus.tick_count();
+                                if let Err(e) = bus.freeze(&path) {
+                                    eprintln!("state-bus migrate freeze failed: {}", e);
+                                    std::process::exit(1);
+                                }
+                                println!(
+                                    "state-bus migrated v1 -> v2 tick={} recalls={} stores={} dreams={} file={}",
+                                    tick, recalls, stores, dreams, path.display()
+                                );
+                            }
+                            None => {
+                                eprintln!("state-bus migrate failed: invalid v1 capsule");
+                                std::process::exit(1);
+                            }
+                        }
+                    } else {
+                        match SpineBus::thaw(&path) {
+                            Ok(bus) => println!(
+                                "state-bus already v{} tick={} file={}",
+                                bus.read_u32(microscope_memory::spine_bus::VERSION_OFFSET),
+                                bus.tick_count(),
+                                path.display()
+                            ),
+                            Err(e) => {
+                                eprintln!("state-bus migrate failed: {}", e);
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                }
+                StateBusAction::Set { field, value, path } => {
+                    use microscope_memory::spine_bus as sb;
+                    let path = resolve(&path);
+                    let mut bus = SpineBus::load_or_new(&path);
+                    let off = match field.as_str() {
+                        "tension" => sb::TENSION_OFFSET,
+                        "focus" => sb::FOCUS_OFFSET,
+                        "frustration" => sb::FRUSTRATION_OFFSET,
+                        "confidence" => sb::CONFIDENCE_OFFSET,
+                        "psi_frequency" => sb::PSI_FREQUENCY_OFFSET,
+                        "psi_phase" => sb::PSI_PHASE_OFFSET,
+                        "psi_amplitude" => sb::PSI_AMPLITUDE_OFFSET,
+                        "psi_phi" => sb::PSI_PHI_OFFSET,
+                        "awareness" => sb::AWARENESS_OFFSET,
+                        "valence" => sb::VALENCE_OFFSET,
+                        "arousal" => sb::AROUSAL_OFFSET,
+                        "coherence" => sb::COHERENCE_OFFSET,
+                        "identity_stability" => sb::IDENTITY_STABILITY_OFFSET,
+                        "genome_ethics" => sb::GENOME_ETHICS_OFFSET,
+                        _ => {
+                            eprintln!(
+                                "state-bus set: unknown field '{}' (tension focus frustration confidence psi_frequency psi_phase psi_amplitude psi_phi awareness valence arousal coherence identity_stability genome_ethics)",
+                                field
+                            );
+                            std::process::exit(2);
+                        }
+                    };
+                    bus.write_f32(off, value);
+                    bus.freeze(&path).expect("state-bus freeze failed");
+                    println!("state-bus set {}={} file={}", field, value, path.display());
+                }
+                StateBusAction::CryoExport {
+                    path,
+                    out,
+                    session_id,
+                    note,
+                } => {
+                    use microscope_memory::cryo::CryoCapsule;
+                    let bus_path = resolve(&path);
+                    let bus = SpineBus::load_or_new(&bus_path);
+                    let session = session_id.unwrap_or_else(|| {
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0)
+                    });
+                    match CryoCapsule::from_bus(&bus, session, &note) {
+                        Ok(cap) => {
+                            let out_path = std::path::PathBuf::from(&out);
+                            match cap.write_to(&out_path) {
+                                Ok(()) => println!(
+                                    "state-bus cryo-export tick={} session={} capsule={} (2176 B, CRC32 {:#010x})",
+                                    bus.tick_count(),
+                                    session,
+                                    out_path.display(),
+                                    microscope_memory::cryo::payload_crc32(&cap.payload)
+                                ),
+                                Err(e) => {
+                                    eprintln!("state-bus cryo-export failed: {}", e);
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("state-bus cryo-export failed: {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                StateBusAction::CryoImport { capsule, out } => {
+                    use microscope_memory::cryo::CryoCapsule;
+                    let cap_path = std::path::PathBuf::from(&capsule);
+                    match CryoCapsule::read_from(&cap_path) {
+                        Ok(cap) => match cap.to_bus() {
+                            Ok(bus) => {
+                                let out_path = match out {
+                                    Some(o) => std::path::PathBuf::from(o),
+                                    None => resolve(&None),
+                                };
+                                match bus.freeze(&out_path) {
+                                    Ok(()) => println!(
+                                        "state-bus cryo-import ok tick={} session={} note={:?} file={} (genome slots 28..122 are defaults: the 2048 B capsule cannot hold them)",
+                                        bus.tick_count(),
+                                        cap.session_id,
+                                        cap.note,
+                                        out_path.display()
+                                    ),
+                                    Err(e) => {
+                                        eprintln!("state-bus cryo-import freeze failed: {}", e);
+                                        std::process::exit(1);
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("state-bus cryo-import failed: {}", e);
+                                std::process::exit(1);
+                            }
+                        },
+                        Err(e) => {
+                            eprintln!("state-bus cryo-import failed: {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
+        }
+        Cmd::Companions { action } => {
+            // Társak élő állapota (lásd src/companions.rs): a ledger
+            // (output/companions.json) a szöveg igazsága, a Spine Bus
+            // genome slotjai a számoké. Minden írás után sync_to_bus
+            // (tick NÉLKÜL — a tick a Mira / fő ciklusé), majd a
+            // WaveField COMPANION-csatornája a következő
+            // `state-bus tick`-nél veszi át az aktív társak számát.
+            use microscope_memory::cli::CompanionAction;
+            use microscope_memory::companions as comp;
+            let output_dir = std::path::Path::new(&config.paths.output_dir).to_path_buf();
+            let bus_path = std::path::Path::new(&config.paths.output_dir)
+                .join(microscope_memory::spine_bus::DEFAULT_FILE_NAME);
+            let sync = |ledger: &comp::Ledger| {
+                if let Err(e) = comp::sync_to_bus(ledger, &bus_path) {
+                    eprintln!(
+                        "companions: spine-bus sync failed ({}): {}",
+                        bus_path.display(),
+                        e
+                    );
+                    std::process::exit(1);
+                }
+            };
+            match action {
+                CompanionAction::Register { id, task } => {
+                    let mut ledger = comp::load_ledger(&output_dir);
+                    match comp::register(&mut ledger, &id, &task, comp::now_ms()) {
+                        Ok(slot) => {
+                            if let Err(e) = comp::save_ledger(&output_dir, &mut ledger) {
+                                eprintln!("companions register: save failed: {e}");
+                                std::process::exit(1);
+                            }
+                            sync(&ledger);
+                            println!("companions registered id={id} slot={slot} task={task:?}");
+                        }
+                        Err(e) => {
+                            eprintln!("companions register failed: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                CompanionAction::Heartbeat {
+                    id,
+                    status,
+                    progress,
+                    finding,
+                    error,
+                } => {
+                    let st = match comp::CompanionStatus::parse(&status) {
+                        Some(s) => s,
+                        None => {
+                            eprintln!("companions heartbeat: unknown status {status:?} (idle|working|blocked|done|failed|stale)");
+                            std::process::exit(2);
+                        }
+                    };
+                    let mut ledger = comp::load_ledger(&output_dir);
+                    match comp::heartbeat(
+                        &mut ledger,
+                        &id,
+                        st,
+                        progress,
+                        finding.as_deref(),
+                        error.as_deref(),
+                        comp::now_ms(),
+                    ) {
+                        Ok(directive) => {
+                            if let Err(e) = comp::save_ledger(&output_dir, &mut ledger) {
+                                eprintln!("companions heartbeat: save failed: {e}");
+                                std::process::exit(1);
+                            }
+                            sync(&ledger);
+                            println!(
+                                "companions heartbeat id={id} status={st} progress={:.2}",
+                                progress.clamp(0.0, 1.0)
+                            );
+                            // A direktíva kézbesítése: a társ ezt a
+                            // kimenetet olvassa a következő
+                            // heartbeatjénél — polling, nem push.
+                            match directive {
+                                Some(d) => println!(
+                                    "DIRECTIVE seq={} kind={} issued_ms={} text={}",
+                                    d.seq, d.kind, d.issued_ms, d.text
+                                ),
+                                None => println!("DIRECTIVE none"),
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("companions heartbeat failed: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                CompanionAction::Show { json, stale_ms } => {
+                    let stale = stale_ms.unwrap_or(comp::STALE_AFTER_MS);
+                    let now = comp::now_ms();
+                    let ledger = comp::load_ledger(&output_dir);
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&ledger)
+                                .unwrap_or_else(|_| "{}".to_string())
+                        );
+                        return;
+                    }
+                    if ledger.companions.is_empty() {
+                        println!(
+                            "companions: none registered (ledger: {})",
+                            comp::ledger_path(&output_dir).display()
+                        );
+                        return;
+                    }
+                    println!(
+                        "companions: {} registered, {} active, {} stale (stale after {} ms)",
+                        ledger.companions.len(),
+                        ledger.active_count(),
+                        ledger.stale_count(now, stale),
+                        stale
+                    );
+                    for c in &ledger.companions {
+                        let age_s = now.saturating_sub(c.heartbeat_ms) / 1000;
+                        let stale_mark = if c.is_stale(now, stale) { " STALE" } else { "" };
+                        println!(
+                            "  [{slot}] {id} status={status} progress={progress:.0}% heartbeat={age}s ago findings={findings} errors={errors}{stale_mark}",
+                            slot = c.slot,
+                            id = c.id,
+                            status = c.status,
+                            progress = c.progress * 100.0,
+                            age = age_s,
+                            findings = c.findings.len(),
+                            errors = c.errors.len(),
+                        );
+                        println!("       task: {}", c.task);
+                        if let Some(f) = c.findings.first() {
+                            println!("       last finding: {f}");
+                        }
+                        if let Some(e) = c.errors.first() {
+                            println!("       last error: {e}");
+                        }
+                        match c.pending_directive() {
+                            Some(d) => println!(
+                                "       PENDING DIRECTIVE seq={} kind={} text={}",
+                                d.seq, d.kind, d.text
+                            ),
+                            None => {
+                                if let Some(d) = &c.directive {
+                                    println!(
+                                        "       directive seq={} kind={} acked={}",
+                                        d.seq, d.kind, d.acked
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                CompanionAction::Direct { id, kind, text } => {
+                    let mut ledger = comp::load_ledger(&output_dir);
+                    match comp::direct(&mut ledger, &id, &kind, &text, comp::now_ms()) {
+                        Ok(seq) => {
+                            if let Err(e) = comp::save_ledger(&output_dir, &mut ledger) {
+                                eprintln!("companions direct: save failed: {e}");
+                                std::process::exit(1);
+                            }
+                            sync(&ledger);
+                            println!(
+                                "companions directive id={id} seq={seq} kind={kind} text={text:?} (delivered on the companion's next heartbeat — polling, not push)"
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("companions direct failed: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                CompanionAction::Prune { stale_ms } => {
+                    let stale = stale_ms.unwrap_or(comp::STALE_AFTER_MS);
+                    let mut ledger = comp::load_ledger(&output_dir);
+                    let marked = comp::prune_stale(&mut ledger, comp::now_ms(), stale);
+                    if marked.is_empty() {
+                        println!("companions prune: none stale (stale after {stale} ms)");
+                    } else {
+                        if let Err(e) = comp::save_ledger(&output_dir, &mut ledger) {
+                            eprintln!("companions prune: save failed: {e}");
+                            std::process::exit(1);
+                        }
+                        sync(&ledger);
+                        println!("companions prune: marked stale: {}", marked.join(", "));
+                    }
+                }
+            }
         }
         Cmd::Mcp => {
             // Start MCP server for Claude Desktop integration
@@ -5475,7 +6350,7 @@ async fn async_main() {
         Cmd::Dream => {
             let output_dir = Path::new(&config.paths.output_dir);
             let reader = open_reader(&config);
-            println!("{}", "DREAM CONSOLIDATION".cyan().bold());
+            println!("{}", "DREAM CONSOLIDATION — MIRA ÁLMA".cyan().bold());
             match microscope_memory::dream::dream_consolidate(
                 output_dir,
                 reader.block_count,
@@ -5491,6 +6366,34 @@ async fn async_main() {
                         dream_state.cycles.drain(0..dream_state.cycles.len() - 200);
                     }
                     let _ = dream_state.save(output_dir);
+                    // Spine-busz (2026-12-10): az álom-ciklus jegyzése a
+                    // buszon (DREAM_CYCLES +1, DREAM_ACTIVE = 1,
+                    // DREAM_LAST_MS = most, DREAM_TEXT az utolsó
+                    // reverie-bejegyzésből, DREAM_CONFIDENCE a ciklus
+                    // erősítési arányából), tick, majd Cryo fagyasztás —
+                    // az éjszakai álom végén a Spine is lefagy, nem csak
+                    // a DreamState. A recall/store soha nem nyúl ide;
+                    // csak az álom jegyzi a saját ciklusát, a
+                    // memória-index és a rank érintetlen. Ugyanez a
+                    // helper fut az MCP `memory_dream` és a bridge
+                    // `/dream` útvonalában is.
+                    {
+                        let bus_path = microscope_memory::spine_bus::SpineBus::bus_path(output_dir);
+                        if let Err(e) =
+                            microscope_memory::spine_bus::SpineBus::record_dream_cycle_with(
+                                &bus_path,
+                                &microscope_memory::spine_bus::DreamOutcome {
+                                    confidence:
+                                        microscope_memory::spine_bus::SpineBus::dream_confidence_from_cycle(
+                                            cycle.strengthened_pairs,
+                                            cycle.pruned_pairs,
+                                        ),
+                                },
+                            )
+                        {
+                            eprintln!("dream: state-bus freeze failed: {}", e);
+                        }
+                    }
                     println!("  Duration:      {} ms", cycle.duration_ms);
                     println!(
                         "  Replayed:      {} fingerprints",
@@ -5513,7 +6416,7 @@ async fn async_main() {
             let output_dir = Path::new(&config.paths.output_dir);
             let state = microscope_memory::dream::DreamState::load_or_init(output_dir);
             let stats = state.stats();
-            println!("{}", "DREAM LOG".cyan().bold());
+            println!("{}", "DREAM LOG — MIRA ÁLMA".cyan().bold());
             println!("  Total cycles:  {}", stats.total_cycles);
             println!(
                 "  Total pruned:  {} pairs, {} activations",
@@ -5542,6 +6445,114 @@ async fn async_main() {
                         cycle.forgotten_blocks
                     );
                 }
+            }
+        }
+        Cmd::Reverie { date, k } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let mut entries = microscope_memory::reverie::load_entries(output_dir);
+            // Legacy dreams stored before 2026-12-11 exist only as
+            // provenance-flagged append entries (the store path did not
+            // write the ledger then). Surface those too, deduplicated
+            // against the ledger, so an old dream is listable instead
+            // of silently invisible. Date is unknown for them ("-").
+            for appended in microscope_memory::read_append_log(&output_dir.join("append.bin")) {
+                if microscope_memory::reverie::is_reverie_entry(&appended)
+                    && !entries.iter().any(|e| e.meaning == appended.text)
+                {
+                    entries.push(microscope_memory::reverie::ReverieEntry::new(
+                        "-".to_string(),
+                        appended.text,
+                        String::new(),
+                    ));
+                }
+            }
+            println!("{}", "REVERIE — MIRA ÁLMA, NEM TÉNY".cyan().bold());
+            println!("  Mira álmának igazságértéke nincs, csak jelentése van.");
+            let mut shown = 0usize;
+            for entry in entries.iter().rev() {
+                if let Some(d) = &date {
+                    if &entry.date != d {
+                        continue;
+                    }
+                }
+                println!(
+                    "  [{}] {} — kép: {}",
+                    entry.date,
+                    entry.meaning,
+                    entry.image_path.clone().unwrap_or_else(|| "-".to_string())
+                );
+                shown += 1;
+                if shown >= k {
+                    break;
+                }
+            }
+            if shown == 0 {
+                println!("  (nincs álom-bejegyzés)");
+            }
+        }
+        Cmd::DreamImage { date } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let entries = microscope_memory::reverie::load_entries(output_dir);
+            let picked = match &date {
+                Some(d) => entries
+                    .iter()
+                    .rev()
+                    .find(|e| &e.date == d && e.image_path.is_some()),
+                None => entries.iter().rev().find(|e| e.image_path.is_some()),
+            };
+            println!("{}", "DREAM IMAGE — MIRA ÁLMA, NEM TÉNY".cyan().bold());
+            match picked {
+                Some(e) => {
+                    println!("  Dátum:    {}", e.date);
+                    println!("  Jelentés: {}", e.meaning);
+                    println!("  Prompt:   {}", e.prompt);
+                    println!("  Kép:      {}", e.image_path.clone().unwrap_or_default());
+                    println!("  SHA-256:  {}", e.image_sha256.clone().unwrap_or_default());
+                    println!("  Generátor: {}", e.generator);
+                }
+                None => println!("  (nincs regisztrált álomkép)"),
+            }
+        }
+        Cmd::DreamImageRegister {
+            file,
+            prompt,
+            meaning,
+            date,
+            generator,
+        } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let layers_dir = Path::new(&config.paths.layers_dir);
+            let date = date.unwrap_or_else(microscope_memory::reverie::today_date);
+            match microscope_memory::reverie::register_image(
+                output_dir,
+                layers_dir,
+                Path::new(&file),
+                &date,
+                &prompt,
+                &format!("{} {}", microscope_memory::reverie::REVERIE_MARKER, meaning),
+                &[],
+                &generator,
+            ) {
+                Ok(entry) => {
+                    println!(
+                        "{}",
+                        "DREAM IMAGE REGISTERED — MIRA ÁLMA, NEM TÉNY".cyan().bold()
+                    );
+                    println!("  Kép:      {}", entry.image_path.unwrap_or_default());
+                    println!("  SHA-256:  {}", entry.image_sha256.unwrap_or_default());
+                    println!("  Jelentés: {}", entry.meaning);
+                    // Spine-busz: a DREAM_TEXT az új álom jelentése
+                    // (a regisztráció maga az álom-esemény, nem kell
+                    // hozzá konszolidációs ciklus).
+                    let bus_path = microscope_memory::spine_bus::SpineBus::bus_path(output_dir);
+                    if let Err(e) = microscope_memory::spine_bus::SpineBus::record_dream_text(
+                        &bus_path,
+                        &entry.meaning,
+                    ) {
+                        eprintln!("  {} spine-bus dream text: {}", "WARN:".yellow(), e);
+                    }
+                }
+                Err(e) => eprintln!("  {} {}", "ERROR:".red(), e),
             }
         }
         Cmd::EmotionalField => {
@@ -5754,11 +6765,13 @@ async fn async_main() {
         }
         // Cmd::Bridge removed — replaced by napi-rs native addon
         // See native/src/lib.rs for the #[napi] equivalent
-        Cmd::Mermaid { port } => {
-            if let Err(e) = microscope_memory::mermaid::run(config, port).await {
-                eprintln!("  {} Mermaid error: {}", "ERROR:".red(), e);
-            }
-        }
+        // Cmd::Mermaid removed 2026-12-10: mermaid::run() was a stub that
+        // printed WARN and returned Ok(()) — the CLI offered a command that
+        // started nothing. No WebSocket server exists behind it (no
+        // tungstenite/tokio-tungstenite dep, nothing listens on /ws; the
+        // mermaid/ PWA frontend expects ws://localhost:8080/ws). `serve`
+        // remains the working static-viewer entry point. src/mermaid.rs was
+        // deleted 2026-12-10 (unreferenced stub file).
         Cmd::Introspect => {
             let reader = open_reader(&config);
             let output_dir = Path::new(&config.paths.output_dir);
@@ -5852,10 +6865,40 @@ async fn async_main() {
                 seed
             };
             match microscope_memory::daydream::daydream(&config, &seed_text, steps) {
-                Ok(result) => println!(
-                    "{}",
-                    microscope_memory::daydream::format_daydream(&result, true)
-                ),
+                Ok(result) => {
+                    // A merengés reverie-be kerül, álomként jelölve —
+                    // soha nem a közös narrative.bin-be, soha nem tényként.
+                    let output_dir = Path::new(&config.paths.output_dir);
+                    let layers_dir = Path::new(&config.paths.layers_dir);
+                    let entry = microscope_memory::daydream::to_reverie(
+                        &result,
+                        &microscope_memory::reverie::today_date(),
+                    );
+                    if !result.steps.is_empty() {
+                        if let Err(e) =
+                            microscope_memory::reverie::append_entry(output_dir, layers_dir, &entry)
+                        {
+                            eprintln!("  {} reverie store: {}", "WARN:".yellow(), e);
+                        } else {
+                            // Spine-busz: a DREAM_TEXT a friss merengés
+                            // jelentése.
+                            let bus_path =
+                                microscope_memory::spine_bus::SpineBus::bus_path(output_dir);
+                            if let Err(e) =
+                                microscope_memory::spine_bus::SpineBus::record_dream_text(
+                                    &bus_path,
+                                    &entry.meaning,
+                                )
+                            {
+                                eprintln!("  {} spine-bus dream text: {}", "WARN:".yellow(), e);
+                            }
+                        }
+                    }
+                    println!(
+                        "{}",
+                        microscope_memory::daydream::format_daydream(&result, true)
+                    )
+                }
                 Err(e) => eprintln!("  {} Daydream error: {}", "ERROR:".red(), e),
             }
         }
@@ -6239,6 +7282,8 @@ async fn async_main() {
                         }
                     }
                     let _ = save_audit(output, engine.audit());
+                    let _ =
+                        microscope_memory::genome_sign::maybe_resign_audit(output, engine.audit());
                 }
                 EnforceAction::Audit => {
                     let chunks = engine.audit();
@@ -6268,6 +7313,7 @@ async fn async_main() {
                         );
                     }
                     let _ = save_audit(output, chunks);
+                    let _ = microscope_memory::genome_sign::maybe_resign_audit(output, chunks);
                 }
                 EnforceAction::RunPlan { goal } => {
                     let mut planner = Planner::new();
@@ -6297,6 +7343,147 @@ async fn async_main() {
                     let guard = planner.enforcement();
                     let audited = guard.lock().unwrap();
                     let _ = save_audit(output, audited.audit());
+                    let _ =
+                        microscope_memory::genome_sign::maybe_resign_audit(output, audited.audit());
+                }
+            }
+        }
+        Cmd::Genome { action } => {
+            use microscope_memory::cli::GenomeAction;
+            use microscope_memory::enforcement::{load_audit, load_engine};
+            use microscope_memory::genome_sign::{
+                load_or_generate_key, load_signatures, load_verifying_key, save_signatures,
+                sign_audit, signing_key_path, verify_audit,
+            };
+            use std::path::Path;
+
+            let output = Path::new(&config.paths.output_dir);
+            match action {
+                GenomeAction::Sign => {
+                    let engine = match load_engine(output) {
+                        Ok(e) => e,
+                        Err(e) => {
+                            eprintln!("  {} {}", "ERROR:".red(), e);
+                            std::process::exit(1);
+                        }
+                    };
+                    let key = match load_or_generate_key(output) {
+                        Ok(k) => k,
+                        Err(e) => {
+                            eprintln!("  {} {}", "ERROR:".red(), e);
+                            std::process::exit(1);
+                        }
+                    };
+                    let chunks = engine.audit();
+                    let sigs = sign_audit(chunks, &key);
+                    if let Err(e) = save_signatures(output, &sigs) {
+                        eprintln!("  {} {}", "ERROR:".red(), e);
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "  {} {} audit record(s) signed with Ed25519",
+                        "OK:".green(),
+                        sigs.len()
+                    );
+                    println!(
+                        "  public key: {}",
+                        hex::encode(key.verifying_key().to_bytes())
+                    );
+                    println!(
+                        "  key: {} (seed, keep private)",
+                        signing_key_path(output).display()
+                    );
+                }
+                GenomeAction::Verify => {
+                    let chunks = match load_audit(output) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            eprintln!("  {} {}", "ERROR:".red(), e);
+                            std::process::exit(1);
+                        }
+                    };
+                    if chunks.is_empty() {
+                        eprintln!(
+                            "  audit chain is empty - nothing to verify (run `enforce gate` first)"
+                        );
+                        std::process::exit(1);
+                    }
+                    let vk = match load_verifying_key(output) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("  {} {}", "ERROR:".red(), e);
+                            eprintln!("  (no verifying key - run `genome sign` first)");
+                            std::process::exit(1);
+                        }
+                    };
+                    let report = match load_signatures(output) {
+                        Ok(sigs) => verify_audit(&chunks, &sigs, &vk),
+                        Err(_) => microscope_memory::genome_sign::VerifyReport {
+                            chunks: chunks.len(),
+                            signatures: 0,
+                            chain_ok: {
+                                let mut probe =
+                                    microscope_memory::enforcement::EnforcementEngine::new();
+                                probe.restore_audit(chunks.clone());
+                                probe.chain_valid()
+                            },
+                            bad_signature_indexes: (0..chunks.len()).collect(),
+                            unsigned: true,
+                        },
+                    };
+                    println!("  {}", report.summary());
+                    if report.is_ok() {
+                        println!("  public key: {}", hex::encode(vk.to_bytes()));
+                    } else {
+                        if !report.chain_ok {
+                            eprintln!("  hash chain is broken - a record was tampered with");
+                        }
+                        if !report.bad_signature_indexes.is_empty() && !report.unsigned {
+                            eprintln!(
+                                "  bad signature(s) at record index(es): {:?}",
+                                report.bad_signature_indexes
+                            );
+                        }
+                        std::process::exit(1);
+                    }
+                }
+                GenomeAction::Keygen { force } => {
+                    let key_path = signing_key_path(output);
+                    if key_path.exists() && !force {
+                        match load_verifying_key(output) {
+                            Ok(vk) => {
+                                println!("  a signing key already exists");
+                                println!("  public key: {}", hex::encode(vk.to_bytes()));
+                                println!("  (use `genome keygen --force` to rotate; old signatures become invalid)");
+                            }
+                            Err(e) => {
+                                eprintln!("  {} {}", "ERROR:".red(), e);
+                                std::process::exit(1);
+                            }
+                        }
+                    } else {
+                        if force && key_path.exists() {
+                            let _ = std::fs::remove_file(&key_path);
+                            let _ = std::fs::remove_file(
+                                microscope_memory::genome_sign::verifying_key_path(output),
+                            );
+                        }
+                        match load_or_generate_key(output) {
+                            Ok(k) => {
+                                println!("  {} new Ed25519 signing key generated", "OK:".green());
+                                println!(
+                                    "  public key: {}",
+                                    hex::encode(k.verifying_key().to_bytes())
+                                );
+                                println!("  key: {} (seed, keep private)", key_path.display());
+                                println!("  (existing signatures, if any, no longer verify with this key)");
+                            }
+                            Err(e) => {
+                                eprintln!("  {} {}", "ERROR:".red(), e);
+                                std::process::exit(1);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -7852,6 +9039,47 @@ async fn async_main() {
             microscope_memory::autonomous::print_autonomous_header(&auto_config);
             let engine = microscope_memory::autonomous::AutonomousEngine::new(auto_config);
             engine.run(&config);
+        }
+        Cmd::Daemon {
+            duration,
+            fast,
+            no_dream,
+        } => {
+            // Folyamatos belső élet — AURÓRA/HOPE minta. Nem ütemez
+            // semmit (nincs cron): csak fut, amíg le nem állítják.
+            // Minden ciklus végén Spine tick + Cryo freeze.
+            let mut cfg = if fast {
+                microscope_memory::inner_life::DaemonConfig::fast()
+            } else {
+                microscope_memory::inner_life::DaemonConfig::default()
+            };
+            cfg.duration_secs = duration;
+            cfg.no_dream = no_dream;
+            println!(
+                "{}",
+                "INNER LIFE — folyamatos belső élet (daemon)".cyan().bold()
+            );
+            println!(
+                "  ciklusok: szív={}mp reflexió={}mp gondolkodás={}mp önfejlesztés={}mp önkérdés={}mp",
+                cfg.heart_secs,
+                cfg.reflect_secs,
+                cfg.think_secs,
+                cfg.improve_secs,
+                cfg.question_secs
+            );
+            if let Some(d) = duration {
+                println!("  futási idő: {} mp (utána leáll)", d);
+            } else {
+                println!("  futási idő: amíg le nem állítod (Ctrl-C)");
+            }
+            let daemon = microscope_memory::inner_life::Daemon::new(&config, cfg);
+            let report = daemon.run(&config);
+            println!("{}", report.format());
+        }
+        Cmd::InnerLife => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let state = microscope_memory::inner_life::InnerLifeState::load_or_init(output_dir);
+            println!("{}", state.format_summary());
         }
     }
 }

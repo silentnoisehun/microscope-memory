@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::reader::{emotional_similarity, load_emotion_lookup};
-use crate::{content_coords_blended, MicroscopeReader};
+use crate::{content_coords_blended_with_config, MicroscopeReader};
 
 // ─── Constants ──────────────────────────────────────
 
@@ -133,7 +133,8 @@ pub fn reconsolidate_spatial(
     activated: &[(u32, f32)],
 ) -> u32 {
     let sw = config.search.semantic_weight;
-    let (qx, qy, qz) = content_coords_blended(query, "long_term", sw);
+    let (qx, qy, qz) =
+        content_coords_blended_with_config(query, "long_term", sw, &config.embedding);
     let block_count = reader.block_count;
 
     // Load Hebbian state

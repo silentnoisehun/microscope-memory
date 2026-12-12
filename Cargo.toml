@@ -72,6 +72,12 @@ epistemic-core = { path = "epistemic-core", version = "0.1.0" }
 # (std::sync::Mutex is not reentrant and cannot be held across the tick).
 byteorder = "1.5"
 parking_lot = "0.12"
+ed25519-dalek = "3.0.0"
+crc32fast = "1.5.6"
+# Csak a daemon szignálkezeléséhez (SIGINT/SIGTERM → kecses leállás):
+# libc már tranzitív függőség, a lock 0.2.183-at rögzíti, offline is megy.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 
 [target.'cfg(windows)'.dependencies]

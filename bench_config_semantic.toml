@@ -118,7 +118,6 @@ port = 6060
 #   Authorization: Bearer <user_id>.<hmac>  — per-user identity; generate with
 #     `microscope-mem token <user_id>` — the verified user_id is bound to the
 #     caller, so a user can never read another user's scoped memories.
-api_key = ""
 
 # CORS origin
 cors_origin = "*"

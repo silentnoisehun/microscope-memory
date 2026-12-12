@@ -539,6 +539,15 @@ fn compute_chunk_hash(c: &AuditChunk) -> [u8; 32] {
     )
 }
 
+/// A rekord hash-jének újraszámolása a mezőkből (nem a tárolt
+/// `hash` mezőből). A [`crate::genome_sign`] modul ezt használja:
+/// az aláírás a *tartalomra* vonatkozik, nem egy tárolt bájtra —
+/// a mezők meghamisítása így az aláírás-ellenőrzést is elbuktatja,
+/// nem csak a lánc-ellenőrzést.
+pub(crate) fn recompute_chunk_hash(c: &AuditChunk) -> [u8; 32] {
+    compute_chunk_hash(c)
+}
+
 fn compute_hash(
     ts_ms: u64,
     outcome: Outcome,
@@ -615,7 +624,7 @@ pub fn load_engine_strict(output_dir: &Path) -> Result<EnforcementEngine, String
         return Err("enforcement state dir is not a directory".to_string());
     }
 
-    let engine = if has_state {
+    let mut engine = if has_state {
         load_engine(output_dir)?
     } else {
         EnforcementEngine::new()
@@ -628,17 +637,92 @@ pub fn load_engine_strict(output_dir: &Path) -> Result<EnforcementEngine, String
         // Validate the whole chain: a single bad link means fail-closed.
         if !chunks.is_empty() {
             let mut probe = EnforcementEngine::new();
-            probe.restore_audit(chunks);
+            probe.restore_audit(chunks.clone());
             if !probe.chain_valid() {
                 return Err("enforcement audit chain is invalid".to_string());
             }
         }
+        // A validated chain must continue, not restart: without this,
+        // a deployment with an audit file but no state file (fresh
+        // MCP-only use, never ran `enforce commit`) silently overwrote
+        // the whole history with one fresh chunk on the next decision.
+        // `load_engine` above already restored it when a state file
+        // exists; restore here covers the state-less case (idempotent).
+        engine.restore_audit(chunks);
     }
 
     if !engine.chain_valid() {
         return Err("enforcement audit chain is invalid".to_string());
     }
     Ok(engine)
+}
+
+/// Actor the daily loop always acts as, on every transport (CLI `store` /
+/// `recall` via loop.sh and the MCP `memory_store` / `memory_recall` tools).
+/// The actor is fixed by the transport, never taken from a caller-supplied
+/// argument: an MCP client that could name its own actor could claim to be
+/// `guardian` and walk the justified-override path, so only the
+/// justification is caller-supplied, never the identity.
+pub const DAILY_ACTOR: &str = "muse";
+
+/// Build a daily-path event for `action` in `scope`, attributed to
+/// [`DAILY_ACTOR`] and to the transport that attempted it (`provenance`,
+/// e.g. `mcp/memory_store` or `cli/store`). `content` is recorded in the
+/// audit chain; callers pass a truncated text/query, never a secret.
+pub fn daily_event(action: &str, scope: &str, provenance: &str, content: &str) -> ActionEvent {
+    ActionEvent {
+        actor: DAILY_ACTOR.to_string(),
+        action: action.to_string(),
+        content: content.to_string(),
+        ts_ms: now_ms(),
+        scope: scope.to_string(),
+        provenance: provenance.to_string(),
+    }
+}
+
+/// Decide without persisting anything: for a `NO_LEARN` recall, which by
+/// contract must not change any file in the output directory — not even
+/// the audit chain. The decision is identical (including a `Blocked`
+/// decision: the recall still does not run); only the audit record is
+/// skipped. A store is never decided this way: a store is a write, and
+/// its decision is always persisted.
+pub fn decide_daily_action_readonly(
+    output_dir: &Path,
+    event: &ActionEvent,
+    justification: Option<&str>,
+) -> Result<Decision, String> {
+    let mut engine = load_engine_strict(output_dir)?;
+    Ok(engine.decide(event, justification))
+}
+
+/// Gate one daily-path action against the persisted commitments in
+/// `output_dir` and persist the decision to the audit chain.
+///
+/// Fail-closed: a commitment state or audit chain that cannot be loaded
+/// cleanly (or whose audit cannot be saved) returns `Err`, and the caller
+/// must treat that as a block, never as "allowed". With no commitments the
+/// decision is `Allowed` and nothing about the action changes. A `Blocked`
+/// (or `AttributionError`) decision is a hard block, not a warning.
+///
+/// The engine is loaded fresh on every call so a commitment added via
+/// `enforce commit` while an MCP server is running applies to the very next
+/// call, without a restart.
+pub fn decide_daily_action(
+    output_dir: &Path,
+    event: &ActionEvent,
+    justification: Option<&str>,
+) -> Result<Decision, String> {
+    let mut engine = load_engine_strict(output_dir)?;
+    let decision = engine.decide(event, justification);
+    save_audit(output_dir, engine.audit())?;
+    // Ha van aláírókulcs, a lánc újraaláírása, hogy a `genome verify`
+    // a napi úton is zöld maradjon — a lánc minden döntésnél nő, és
+    // aláírás nélkül a verify a következő hívásnál már számeltérést
+    // jelentene. Az aláírás hibája soha nem rontja el a döntést: a
+    // gate fail-closed, az aláírás best-effort (kulcs nélkül semmi
+    // nem történik, új kulcs soha nem generálódik magától).
+    let _ = crate::genome_sign::maybe_resign_audit(output_dir, engine.audit());
+    Ok(decision)
 }
 
 /// Rewrite the audit chain to a binary file (magic EAU1).

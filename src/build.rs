@@ -71,6 +71,12 @@ pub fn rebuild_pending(
     // record. Full-text matching avoids mistaking a shared prefix for the entry.
     let layers_dir = Path::new(&config.paths.layers_dir);
     for entry in &entries {
+        // Reverie-bejegyzés soha nem kerül rétegfájlba: az álom nem tény,
+        // és a tükörfájlból a következő build tény-blokként olvasná vissza.
+        // Az append logban marad meg, APv4-bittel.
+        if crate::reverie::is_reverie_entry(entry) {
+            continue;
+        }
         let layer_name = crate::query::layer_name(entry.layer_id);
         let file_path = layers_dir.join(format!("{}.txt", layer_name));
         if !config
@@ -124,7 +130,12 @@ pub fn rebuild_pending(
 
     // A later entry can trim an earlier pending entry out of the mirror.
     // Do not clear the log unless the entire batch is still represented.
+    // Reverie entries are exempt: they are never mirrored (see above) and
+    // stay in the append log instead.
     for entry in &entries {
+        if crate::reverie::is_reverie_entry(entry) {
+            continue;
+        }
         let layer_name = crate::query::layer_name(entry.layer_id);
         let file_path = layers_dir.join(format!("{}.txt", layer_name));
         fs::read_to_string(&file_path)
@@ -144,8 +155,21 @@ pub fn rebuild_pending(
     build_consolidating(config, true, heavy)?;
 
     // Phase 3: clear the append log *only* after a successful build.
+    // Reverie entries are the exception: they were never mirrored and
+    // never indexed, so clearing the log would delete them. The log is
+    // rewritten keeping only the reverie entries (APv4, bit set).
     if pending_entries > 0 && append_path.exists() {
-        fs::remove_file(&append_path).map_err(|e| format!("clear append log: {}", e))?;
+        let reverie_only: Vec<_> = entries
+            .iter()
+            .filter(|e| crate::reverie::is_reverie_entry(e))
+            .cloned()
+            .collect();
+        if reverie_only.is_empty() {
+            fs::remove_file(&append_path).map_err(|e| format!("clear append log: {}", e))?;
+        } else {
+            crate::reader::write_append_log_v4(&append_path, &reverie_only)
+                .map_err(|e| format!("preserve reverie append entries: {}", e))?;
+        }
         // The append-log vectors are keyed by position in that log, so they die
         // with it: the entries are now main blocks and were embedded by the
         // build above.
@@ -187,6 +211,12 @@ pub fn rebuild_append_embeddings(config: &Config) -> Result<usize, String> {
     ));
     let provider = crate::embeddings::provider_from_config(&config.embedding, dim);
     for (index, entry) in appended.iter().enumerate() {
+        // Reverie-bejegyzés soha nem kap vektort: a szemantikus út sem
+        // érheti el tényként. A sidecar pozícionális, ezért a kihagyott
+        // indexen egyszerűen nincs vektor.
+        if crate::reverie::is_reverie_entry(entry) {
+            continue;
+        }
         if crate::embedding_index::quality_gate(
             &entry.text,
             crate::embedding_index::min_embed_chars(),
@@ -450,6 +480,12 @@ fn extract_texts_from_file(path: &Path) -> Vec<(String, u8)> {
         let trimmed = chunk.trim();
         if trimmed.len() > 3 {
             let (text, importance) = crate::reader::parse_imp_marker(trimmed);
+            // Reverie-kizárás tárolási szinten: az álomként jelölt sor soha
+            // nem kerül be a fő indexbe, akkor sem, ha valaki kézzel beírta
+            // egy rétegfájlba. A reverie-nek külön tárolója van.
+            if crate::reverie::is_reverie_text(text) {
+                continue;
+            }
             texts.push((text.to_string(), importance));
         }
     }
@@ -485,13 +521,13 @@ fn extract_texts_from_file(path: &Path) -> Vec<(String, u8)> {
                 // what the earlier "long stored blocks" investigation chased.
                 for piece in split_oversized_entry(line) {
                     let (text, importance) = crate::reader::parse_imp_marker(&piece);
-                    if text.trim().len() > 3 {
+                    if text.trim().len() > 3 && !crate::reverie::is_reverie_text(text) {
                         texts.push((text.to_string(), importance));
                     }
                 }
             } else {
                 let (text, importance) = crate::reader::parse_imp_marker(line);
-                if text.trim().len() > 3 {
+                if text.trim().len() > 3 && !crate::reverie::is_reverie_text(text) {
                     texts.push((text.to_string(), importance));
                 }
             }
@@ -674,6 +710,13 @@ fn build_inner(
         let mut added = 0usize;
         for entry in &pending_entries {
             if crate::query::layer_name(entry.layer_id) != name.as_str() {
+                continue;
+            }
+            // Reverie-kizárás tárolási szinten: a store-kapu előtt bekerült
+            // álom-bejegyzés rebuildnél nem éledhet újra az indexben.
+            // Bit alapján is, nem csak marker alapján: a jelöletlen álom
+            // APv4-bites bejegyzése sem kerülhet be tény-blokként.
+            if crate::reverie::is_reverie_entry(entry) {
                 continue;
             }
             if texts
@@ -1308,7 +1351,7 @@ fn build_inner(
     // drops stale copies instead of serving positional vectors/links that no
     // longer match the rebuilt block layout.
     if heavy {
-        // ═══ Embedding index (mock provider, or candle if enabled) ═══
+        // ═══ Embedding index (configured provider; "none" skips this) ═══
         if config.embedding.provider != "none" {
             println!("\n  Building embedding index...");
             let emb_path = output_dir.join("embeddings.bin");
@@ -1430,6 +1473,37 @@ fn build_inner(
     {
         let reader = MicroscopeReader::open(config)?;
         crate::reader::build_emotions_from_log(output_dir, &reader)?;
+    }
+
+    // ═══ Block-level emotional contagion ═══
+    // A strongly emotional block's 21D vector leaks into its Hebbian
+    // co-activation pairs, damped by pair strength (see
+    // `emotional_contagion::contagion_targets` for why structural links
+    // and spatial neighbours are deliberately NOT channels here).
+    // This runs on the freshly rebuilt emotions.bin, whose base vectors
+    // were just re-derived from the emotion log — so it is idempotent
+    // across rebuilds and never compounds: the log stays the source of
+    // truth.
+    // Downstream consumers need no extra wiring: recall reads
+    // emotions.bin (emotional_similarity) and daydream loads it too, so
+    // both see the infected vectors through this one step.
+    {
+        let emo_path = output_dir.join("emotions.bin");
+        if emo_path.exists() {
+            let hebb = crate::hebbian::HebbianState::load_or_init(output_dir, n);
+            match crate::emotional_contagion::apply_block_contagion_from_file(&emo_path, &hebb) {
+                Ok(touched) => {
+                    if touched > 0 {
+                        println!(
+                            "  {} block contagion touched {} blocks",
+                            "EMOTION".magenta(),
+                            touched
+                        );
+                    }
+                }
+                Err(e) => eprintln!("  {} block contagion: {}", "WARN".yellow(), e),
+            }
+        }
     }
 
     // ═══ Remap cognitive state after the layout change ═══

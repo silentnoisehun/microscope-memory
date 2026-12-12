@@ -39,6 +39,14 @@ pub const STATUS_ARCHIVED: u8 = 2;
 /// contradiction trail visible instead of flattening every inactive fact
 /// into one generic archive bucket.
 pub const STATUS_SUPERSEDED: u8 = 4;
+/// Dream/reverie provenance for a timeline row. A reverie store never
+/// writes a timeline row, so this status only appears on rows written
+/// before the provenance bit existed (or by a future writer that records
+/// dreams in the timeline explicitly). Auto-context treats it like the
+/// marker: the row is never a fact. It is deliberately NOT inactive in
+/// `is_inactive_status`: a dream row must not suppress a fact with the
+/// same text.
+pub const STATUS_REVERIE: u8 = 5;
 
 /// One chronological memory entry.
 #[derive(Clone, Debug)]

@@ -90,6 +90,9 @@ rather than a rewrite:
 - `store_memory` lost a fifth argument; the signature is now
   `store_memory_pipeline(config, text, layer, importance)`. The old trailing
   `None` was dropped rather than replaced with a guess.
+  (2026-12-10 correction: `src/pipeline.rs` was deleted — `store_memory_pipeline`
+  had 0 callers, no entrypoint used it. The live store path is
+  `reader::store_memory_with_status`, as the CLI Store arm calls it.)
 - The old file was itself mojibake -- Hungarian accents through cp1250. Restoring
   it verbatim brought 48 of them back and `check_mojibake.py` caught every one.
   The repair is mechanical: a mangled pair is a leading U+0102, U+0139 or U+0042

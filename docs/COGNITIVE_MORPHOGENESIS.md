@@ -96,7 +96,7 @@ megbízható az adott kontextusban.
 | `hebbian` | `hebbian.rs` | `ActivationRecord.energy` → `f32 [0,1]` | Közvetlen |
 | `prediction` | `predictive_cache.rs` | `CacheStats.hit_rate()` → `f32 [0,1]` | Közvetlen |
 | `emotion` | `emotional_contagion.rs` | `EmotionalSnapshot.valence` → `f32 [-1,1]` | `(val+1)/2` → [0,1] |
-| `execution` | `pipeline.rs` | Pipeline outcome → success/fail weight | `outcome_weight()` |
+| `execution` | `cognitive_morphogenesis.rs` | `MorphogenInputs.execution_success` → `f32 [0,1]` | Közvetlen |
 
 ### 3.4 Gradiens-építés folyamata
 

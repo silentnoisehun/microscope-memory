@@ -76,6 +76,16 @@ impl<'de> Deserialize<'de> for ProjectId {
 /// v4 (MSC4) layout appends `project_id`, `importance` and `flags` to the
 /// legacy 32-byte spatial header. The first 32 bytes keep their old offsets so
 /// existing fixed-offset reads remain valid.
+///
+/// `flags` bit layout (see `epistemic::EpistemicClass` for bits 0-2):
+/// - bits 0-2: epistemic class
+/// - bit 7 (`FLAG_REVERIE`): provenance — the block is dream/reverie content,
+///   not fact. Set at store time by an explicit reverie store, or by the
+///   `migrate-reverie` migration for marker-tagged blocks already in an
+///   index. Read paths filter on this bit; the `[ÁLOM]`/`[ALOM]` marker
+///   check stays as a compatibility second line. A set bit survives a
+///   rebuild only via migration: the build never writes reverie blocks into
+///   the fact index (they stay durable in the append log, APv4).
 #[repr(C, packed)]
 #[derive(Clone, Copy, Debug)]
 pub struct BlockHeader {
@@ -104,7 +114,30 @@ impl BlockHeader {
     pub fn is_visible_to(&self, active: ProjectId, include_global: bool) -> bool {
         self.project_id == active || (include_global && self.project_id.is_global())
     }
+
+    /// True when this block is dream/reverie content, not fact
+    /// (`FLAG_REVERIE`, bit 7 of `flags`). Legacy headers have `flags == 0`,
+    /// so an unmigrated old block is never reverie by bit.
+    #[inline(always)]
+    pub fn is_reverie(&self) -> bool {
+        self.flags & FLAG_REVERIE != 0
+    }
+
+    /// Set or clear the reverie provenance bit, preserving the other bits
+    /// (epistemic class lives in bits 0-2).
+    #[inline(always)]
+    pub fn set_reverie(&mut self, is_reverie: bool) {
+        if is_reverie {
+            self.flags |= FLAG_REVERIE;
+        } else {
+            self.flags &= !FLAG_REVERIE;
+        }
+    }
 }
+
+/// Reverie provenance bit in `BlockHeader::flags` (bit 7). Bits 0-2 are the
+/// epistemic class, bits 3-6 are still free.
+pub const FLAG_REVERIE: u8 = 0x80;
 
 /// Query options used by project-scoped search and Hebbian propagation.
 #[derive(Clone)]
@@ -138,6 +171,7 @@ pub struct MetaHeader {
 }
 
 /// Append entry for the in-memory append log
+#[derive(Clone, Debug)]
 pub struct AppendEntry {
     pub text: String,
     pub layer_id: u8,
@@ -148,4 +182,9 @@ pub struct AppendEntry {
     pub z: f32,
     pub emotion: [f32; 21],
     pub project_id: ProjectId,
+    /// Provenance: true when this entry is dream/reverie content, set by an
+    /// explicit reverie store. Persisted in the append log from APv4 on
+    /// (flags byte, bit 7); older APv2/APv3 entries always read as false and
+    /// rely on the `[ÁLOM]` marker check instead.
+    pub is_reverie: bool,
 }

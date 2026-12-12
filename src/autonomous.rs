@@ -1,6 +1,6 @@
 //! Autonomous Mode — Microscope Memory önálló életciklusa
 //!
-//! A rendszer magától jár: időnként recall-ol (kíváncsiság), álmodik,
+//! A rendszer magától jár: időnként recall-ol (kíváncsiság), álmodik — Mira álma,
 //! reflektál magára, történeteket épít, belső monológot folytat,
 //! és mindezt TTS-sel is felolvassa.
 //!
@@ -149,7 +149,7 @@ impl AutonomousEngine {
         // Regisztráljuk a kognitív modulokat az Executive-ban
         executive.register_module(
             "daydream",
-            "Daydream - asszociatív drift",
+            "Daydream - Mira asszociatív driftje",
             60,
             0.3,
             vec!["creative".to_string(), "exploration".to_string()],
@@ -184,7 +184,7 @@ impl AutonomousEngine {
         );
         executive.register_module(
             "dream",
-            "Dream Consolidation - álom",
+            "Dream Consolidation - Mira álma",
             30,
             0.5,
             vec!["maintenance".to_string(), "pruning".to_string()],
@@ -265,7 +265,7 @@ impl AutonomousEngine {
             Ok(result) => {
                 let formatted = daydream::format_daydream(&result, false);
                 let summary = format!(
-                    "🧠 Daydream: {} lépés, érzelmi eltolódás: {:.2}",
+                    "🧠 Mira álma (daydream): {} lépés, érzelmi eltolódás: {:.2}",
                     result.steps.len(),
                     result.total_emotion_shift
                 );
@@ -279,7 +279,7 @@ impl AutonomousEngine {
                     4,
                 );
                 self.speak(&format!(
-                    "Daydream kész. {} lépés, érzelmi eltolódás: {:.2}",
+                    "Mira álma kész. {} lépés, érzelmi eltolódás: {:.2}",
                     result.steps.len(),
                     result.total_emotion_shift
                 ));
@@ -796,7 +796,7 @@ pub fn print_autonomous_header(config: &AutonomousConfig) {
     );
     println!("  Ciklus idő:     {} másodperc", config.cycle_interval_secs);
     println!(
-        "  Daydream:       minden {} ciklus",
+        "  Daydream:       minden {} ciklus (Mira álma)",
         config.daydream_interval
     );
     println!(

@@ -135,12 +135,21 @@ pub fn build_with_config(
     let entries = timeline::read_all(&output_dir.join("timeline.bin"));
     let filtered = timeline::filter(&entries, &timeline::TimeWindow::LastSession);
     let mut rev: Vec<timeline::TimelineEntry> = filtered.iter().rev().cloned().collect();
+    // Reverie-kizárás a timeline-ból is: az álom-bejegyzés nem a legutóbbi
+    // munkamenet ténye, akkor sem, ha a store-kapu előtt került be.
+    // A szűrés a csonkítás előtt történik, hogy az álom ne foglaljon helyet.
+    // Marker és provenance-státusz egyaránt kizár.
+    rev.retain(|e| {
+        e.status != crate::timeline::STATUS_REVERIE && !crate::reverie::is_reverie_text(&e.text)
+    });
     rev.truncate(TIMELINE_TOP_N);
     ctx.last_session_anchor_ms = filtered.first().map(|e| e.ts_ms);
     ctx.timeline_entries = rev;
 
     // Open loops (top N by importance).
     let mut open = open_loops::read_open(&output_dir.join("open_loops.bin"));
+    // Reverie-kizárás az open loops-ból is.
+    open.retain(|l| !crate::reverie::is_reverie_text(&l.text));
     open.truncate(LOOPS_TOP_N);
     ctx.open_loops = open;
 
@@ -178,6 +187,9 @@ pub fn build_with_config(
     let mut candidates: Vec<CoreMemory> = appended
         .iter()
         .filter(|e| e.importance >= CORE_MEMORIES_MIN_IMP)
+        // Reverie (álom) soha nem core-emlék — bit alapján is, nem csak
+        // marker alapján: a jelöletlen álomnak nincs markere.
+        .filter(|e| !crate::reverie::is_reverie_entry(e))
         .filter_map(|e| {
             let observation = observation_state.get(e.text.trim());
             if observation
@@ -209,6 +221,11 @@ pub fn build_with_config(
         .flat_map(|(_, (start, count))| *start as usize..*start as usize + *count as usize)
         .filter_map(|idx| {
             let header = reader.header(idx);
+            // Reverie (álom) soha nem core-emlék — a migrált blokk
+            // provenance-bitje alapján is.
+            if header.is_reverie() {
+                return None;
+            }
             if header.importance < CORE_MEMORIES_MIN_IMP {
                 return None;
             }
@@ -253,6 +270,9 @@ pub fn build_with_config(
     // newer active atom, must not reappear in the active core-memory view.
     let atom_ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
     candidates.retain(|candidate| !atom_ledger.is_inactive_text(&candidate.text));
+    // Reverie (álom) soha nem core-emlék: explicit kizárás, nem csak
+    // az imp-szabályra hagyatkozva (védelem mélységben).
+    candidates.retain(|candidate| !crate::reverie::is_reverie_text(&candidate.text));
     for candidate in &mut candidates {
         let hash = crate::epistemic::content_hash(&candidate.text);
         candidate.confidence = atom_ledger

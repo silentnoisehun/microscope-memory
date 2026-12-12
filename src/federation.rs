@@ -5,7 +5,7 @@
 
 use crate::config::Config;
 use crate::reader::MicroscopeReader;
-use crate::{content_coords_blended, read_append_log, LAYER_NAMES};
+use crate::{content_coords_blended_with_config, read_append_log, LAYER_NAMES};
 use std::path::Path;
 
 /// A single result from a federated search, tagged with its source index.
@@ -129,7 +129,12 @@ fn recall_single(
         Err(_) => return Vec::new(),
     };
 
-    let (qx, qy, qz) = content_coords_blended(query, "long_term", config.search.semantic_weight);
+    let (qx, qy, qz) = content_coords_blended_with_config(
+        query,
+        "long_term",
+        config.search.semantic_weight,
+        &config.embedding,
+    );
     let relevance_query = crate::relevance::RelevanceQuery::new(query);
 
     let (zoom_lo, zoom_hi) = match query.len() {

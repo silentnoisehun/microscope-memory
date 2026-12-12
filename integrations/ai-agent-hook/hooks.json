@@ -28,6 +28,20 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "Microscope Memory: Pre-Tool Recall",
+            "command": "node \"${HOOKS_DIR}/microscope-hook.js\" pre-tool",
+            "commandWindows": "node \"${HOOKS_DIR}\\microscope-hook.js\" pre-tool",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "*",

@@ -109,3 +109,48 @@ jobs:
         # assertions were verified in both profiles (the zero-torn and non-zero
         # control results hold in release too, at 0.17 s per scenario).
         run: cargo test --test spine_torn_read --locked
+
+      - name: Documented CLI commands and REST contract
+        # tests/documented_commands.rs spawns the real binary over every CLI
+        # variant the docs promise; tests/rest_contract.rs diffs openapi.json
+        # against the routes bridge.rs actually declares; tests/rest_behaviour.rs
+        # starts the real bridge on a scratch store and checks status codes,
+        # auth and CORS. All three are pure/tempdir tests, no network, no
+        # model download. Wired 2026-12-10 (audit: 15/21 tests/ files never ran).
+        run: |
+          cargo test --test documented_commands --locked
+          cargo test --test rest_behaviour --locked
+          cargo test --test rest_contract --locked
+
+      - name: Retrieval and index regression tests
+        # Tempdir-only, deterministic, no model download:
+        # - relevance_benchmark: lexical-vs-hybrid quality gate on fixtures
+        # - ai_integration / append_cache_liveness / contains_ci: adapter,
+        #   append-cache and case-insensitive search invariants
+        # - find_natural_language / index_corruption / meta_writer_regression:
+        #   natural-language find, damaged-index refusal, meta.bin writer
+        # - enforcement_executor_e2e: the commitment gate at the executor
+        #   boundary, including a restart proof
+        # Deliberately NOT wired here (see the steps that do not exist):
+        # - consciousness_perf: wall-clock ns thresholds (perf_hot_fields
+        #   < 50 ns) that flake in debug on shared runners — 2 failures in
+        #   5 local runs (91 ns vs 50 ns); run it in release, by hand.
+        # - hungarian_embedding_benchmark / long_horizon_benchmark: need the
+        #   `embeddings` feature plus a HuggingFace model download (or a warm
+        #   HF cache); the Hungarian one also defaults to provider "python",
+        #   which needs a `python` binary and sentence-transformers, neither
+        #   of which exists on this runner. Run with
+        #   `cargo test --features embeddings` where the cache is warm.
+        # - real_corpus_benchmark: without MICROSCOPE_CONFIG it prints SKIP
+        #   and passes vacuously, so wiring it would gate on nothing; with
+        #   a config it needs a built live index. Not wired until a fixture
+        #   index exists for CI.
+        run: |
+          cargo test --test relevance_benchmark --locked
+          cargo test --test ai_integration --locked
+          cargo test --test append_cache_liveness --locked
+          cargo test --test contains_ci --locked
+          cargo test --test find_natural_language --locked
+          cargo test --test index_corruption --locked
+          cargo test --test meta_writer_regression --locked
+          cargo test --test enforcement_executor_e2e --locked

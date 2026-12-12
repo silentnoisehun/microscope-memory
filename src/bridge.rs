@@ -501,10 +501,11 @@ async fn recall_request_handler(
 
     let reader = MicroscopeReader::open(&state.config)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let (qx, qy, qz) = crate::content_coords_blended(
+    let (qx, qy, qz) = crate::content_coords_blended_with_config(
         &payload.query,
         "long_term",
         state.config.search.semantic_weight,
+        &state.config.embedding,
     );
     let depth = crate::auto_depth(&payload.query);
     let results =
@@ -514,6 +515,8 @@ async fn recall_request_handler(
     let appended = crate::read_append_log(&append_path);
 
     let mut response = Vec::new();
+    // A top-1 találat a MEM-sávhoz: az első bekerült találat.
+    let mut top: Option<crate::spine_bus::TopHit> = None;
     for res in results.all() {
         if !res.is_main {
             continue;
@@ -557,6 +560,14 @@ async fn recall_request_handler(
             .copied()
             .unwrap_or("long_term")
             .to_string();
+        if top.is_none() {
+            top = Some(crate::spine_bus::TopHit::new(
+                res.block_idx as u32,
+                h.layer_id as u32,
+                h.depth as u32,
+                1.0 / (1.0 + res.dist_sq.sqrt()),
+            ));
+        }
         response.push(MemoryResponse {
             text: raw_text,
             depth: h.depth,
@@ -573,6 +584,22 @@ async fn recall_request_handler(
     // Apply the same content deduplication as recall: the same fact stored at
     // several depths must not consume every slot of the top-k.
     let response = dedup_by_text(response, k);
+
+    // Spine-busz: a /project/recall jegyzése, ugyanúgy mint a recall_internal
+    // (ez az útvonal sugár-kereséssel dolgozik, nem a közös rankkal, ezért
+    // külön jegyzés kell). A busz hibája csak stderr-re megy.
+    if let Err(e) = crate::spine_bus::SpineBus::record_recall(
+        &crate::spine_bus::SpineBus::bus_path(Path::new(&state.config.paths.output_dir)),
+        &crate::spine_bus::RecallOutcome {
+            hits: response.len() as u32,
+            strengths: response.iter().map(|m| 1.0 / (1.0 + m.distance)).collect(),
+            top,
+            total_blocks: reader.block_count as u32,
+            ..Default::default()
+        },
+    ) {
+        eprintln!("spine-bus: recall record failed: {e}");
+    }
 
     Ok(Json(response))
 }
@@ -716,6 +743,25 @@ mod dedup_tests {
     }
 }
 
+/// Spine-busz store-jegyzés egy bridge-írás után (MEM_STORES +1,
+/// ACTIVE_LAYER a ténylegesen írt réteg, MEM_DEPTH a tárolt szöveg
+/// auto-mélysége, majd tick + freeze). A busz a ténylegesen írt
+/// névtér `output_dir`-jében él — személyes és megosztott írásnál
+/// ez eltérhet. A busz hibája csak stderr-re megy, a választ nem
+/// rontja el.
+fn record_bridge_store(config: &Config, layer: &str, text: &str) {
+    if let Err(e) = crate::spine_bus::SpineBus::record_store(
+        &crate::spine_bus::SpineBus::bus_path(std::path::Path::new(&config.paths.output_dir)),
+        &crate::spine_bus::StoreOutcome {
+            count: 1,
+            layer_id: Some(crate::layer_to_id(layer) as u32),
+            depth: Some(crate::auto_depth(text) as u32),
+        },
+    ) {
+        eprintln!("spine-bus: store record failed: {e}");
+    }
+}
+
 fn recall_internal(
     state: &AppState,
     query: &str,
@@ -725,8 +771,12 @@ fn recall_internal(
     let reader = MicroscopeReader::open(&state.config)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let (qx, qy, qz) =
-        crate::content_coords_blended(query, "long_term", state.config.search.semantic_weight);
+    let (qx, qy, qz) = crate::content_coords_blended_with_config(
+        query,
+        "long_term",
+        state.config.search.semantic_weight,
+        &state.config.embedding,
+    );
 
     let semantic_candidates =
         crate::retrieval::collect_semantic_candidates(&state.config, &reader, query, k);
@@ -748,8 +798,15 @@ fn recall_internal(
     );
 
     let mut response = Vec::new();
+    // A top-1 találat a MEM-sávhoz (block-index, réteg, mélység,
+    // erősség): az első, mutatott találat — a dedup a legközelebbi
+    // példányt tartja meg képviselőként, ezért a rangsorolt lista
+    // első eleme a mutatott top-1 is.
+    let mut top: Option<crate::spine_bus::TopHit> = None;
     for hit in ranked {
-        let (raw_text, depth, layer) = match hit.id {
+        // A top-1 jelölt adatai — csak akkor válik `top`-pá, ha a
+        // találat a szűrésen (user_scope) is átmegy és bekerül a válaszba.
+        let (raw_text, depth, layer, top_candidate) = match hit.id {
             crate::retrieval::MemoryId::Main(idx) => {
                 let h = reader.header(idx);
                 let text = reader.text(idx).to_string();
@@ -758,7 +815,17 @@ fn recall_internal(
                     .copied()
                     .unwrap_or("unknown")
                     .to_string();
-                (text, h.depth, layer)
+                (
+                    text,
+                    h.depth,
+                    layer,
+                    Some(crate::spine_bus::TopHit::new(
+                        idx as u32,
+                        h.layer_id as u32,
+                        h.depth as u32,
+                        1.0 / (1.0 + hit.distance),
+                    )),
+                )
             }
             crate::retrieval::MemoryId::Append(idx) => {
                 if let Some(entry) = appended.get(idx) {
@@ -767,7 +834,17 @@ fn recall_internal(
                         .copied()
                         .unwrap_or("long_term")
                         .to_string();
-                    (entry.text.clone(), 4, layer)
+                    (
+                        entry.text.clone(),
+                        4,
+                        layer,
+                        Some(crate::spine_bus::TopHit::new(
+                            1_000_000 + idx as u32,
+                            entry.layer_id as u32,
+                            entry.depth as u32,
+                            1.0 / (1.0 + hit.distance),
+                        )),
+                    )
                 } else {
                     continue;
                 }
@@ -782,6 +859,10 @@ fn recall_internal(
         } else {
             raw_text
         };
+
+        if top.is_none() {
+            top = top_candidate;
+        }
 
         response.push(MemoryResponse {
             text,
@@ -798,7 +879,28 @@ fn recall_internal(
         });
     }
 
-    Ok(dedup_by_text(response, k))
+    let response = dedup_by_text(response, k);
+
+    // Spine-busz: a recall jegyzése (MEM_RECALLS +1, MEM_HITS / MEM_MISSES,
+    // CONFIDENCE / FOCUS / COHERENCE a találatok távolságából, MEM_TOTAL,
+    // a top-1 találat adatai). Ez az egy pont fedi a bridge összes recall-útvonalát:
+    // /v1/recall, /mobile/recall és /mobile/chat (az is recall_internalon
+    // át hív). A busz hibája csak stderr-re megy, a választ nem rontja el;
+    // a top-k lista és a sorrend itt már kész.
+    if let Err(e) = crate::spine_bus::SpineBus::record_recall(
+        &crate::spine_bus::SpineBus::bus_path(std::path::Path::new(&state.config.paths.output_dir)),
+        &crate::spine_bus::RecallOutcome {
+            hits: response.len() as u32,
+            strengths: response.iter().map(|m| 1.0 / (1.0 + m.distance)).collect(),
+            top,
+            total_blocks: reader.block_count as u32,
+            ..Default::default()
+        },
+    ) {
+        eprintln!("spine-bus: recall record failed: {e}");
+    }
+
+    Ok(response)
 }
 
 async fn get_status(
@@ -844,11 +946,13 @@ async fn remember_memory(
     if matches!(scope, MemoryScope::Personal | MemoryScope::Both) {
         crate::store_memory(&user_config, &payload.text, &layer, importance)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        record_bridge_store(&user_config, &layer, &payload.text);
         written_scopes.push("personal");
     }
     if matches!(scope, MemoryScope::Shared | MemoryScope::Both) {
         crate::store_memory(&shared_cfg, &payload.text, &layer, importance)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        record_bridge_store(&shared_cfg, &layer, &payload.text);
         written_scopes.push("shared");
     }
 
@@ -965,6 +1069,7 @@ async fn mobile_remember(
     let cfg = project_aware_config(&state);
     crate::store_memory(&cfg, &scoped_text, &layer, importance)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    record_bridge_store(&cfg, &layer, &scoped_text);
 
     Ok(Json(serde_json::json!({
         "status": "committed",
@@ -1257,6 +1362,7 @@ async fn mobile_chat(
         let text = scope_user_text(&payload.user_id, &payload.message);
         crate::store_memory(&state.config, &text, &layer, importance)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        record_bridge_store(&state.config, &layer, &text);
         stored.push("user_message".to_string());
     }
 
@@ -1264,6 +1370,7 @@ async fn mobile_chat(
         let text = scope_user_text(&payload.user_id, &reply);
         crate::store_memory(&state.config, &text, &layer, importance)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        record_bridge_store(&state.config, &layer, &text);
         stored.push("assistant_reply".to_string());
     }
 
@@ -1602,6 +1709,21 @@ async fn consolidate_sessions(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         summaries.push(summary);
     }
+    // Spine-busz: egy jegyzés az összes tárolt összefoglalóra.
+    if !summaries.is_empty() {
+        if let Err(e) = crate::spine_bus::SpineBus::record_store(
+            &crate::spine_bus::SpineBus::bus_path(std::path::Path::new(
+                &state.config.paths.output_dir,
+            )),
+            &crate::spine_bus::StoreOutcome {
+                count: summaries.len() as u32,
+                layer_id: Some(crate::layer_to_id("long_term") as u32),
+                depth: None,
+            },
+        ) {
+            eprintln!("spine-bus: store record failed: {e}");
+        }
+    }
     Ok(Json(serde_json::json!({
         "consolidated": summaries.len(),
         "groups": summaries
@@ -1622,17 +1744,35 @@ async fn dream_consolidation(
         state.config.index.max_blocks,
         state.config.index.protect_min_importance,
     ) {
-        Ok(cycle) => Ok(Json(serde_json::json!({
-            "status": "ok",
-            "duration_ms": cycle.duration_ms,
-            "replayed_fingerprints": cycle.replayed_fingerprints,
-            "strengthened_pairs": cycle.strengthened_pairs,
-            "pruned_pairs": cycle.pruned_pairs,
-            "pruned_activations": cycle.pruned_activations,
-            "consolidated_patterns": cycle.consolidated_patterns,
-            "energy_before": cycle.energy_before,
-            "energy_after": cycle.energy_after
-        }))),
+        Ok(cycle) => {
+            // Spine-busz: az álom-ciklus jegyzése (DREAM_CYCLES +1,
+            // DREAM_ACTIVE = 1, DREAM_LAST_MS = most, DREAM_TEXT az
+            // utolsó reverie-bejegyzésből, DREAM_CONFIDENCE a ciklus
+            // erősítési arányából), tick + freeze — ugyanaz, mint a
+            // CLI `dream` ágában és az MCP `memory_dream` eszközben.
+            if let Err(e) = crate::spine_bus::SpineBus::record_dream_cycle_with(
+                &crate::spine_bus::SpineBus::bus_path(output_dir),
+                &crate::spine_bus::DreamOutcome {
+                    confidence: crate::spine_bus::SpineBus::dream_confidence_from_cycle(
+                        cycle.strengthened_pairs,
+                        cycle.pruned_pairs,
+                    ),
+                },
+            ) {
+                eprintln!("spine-bus: dream record failed: {e}");
+            }
+            Ok(Json(serde_json::json!({
+                "status": "ok",
+                "duration_ms": cycle.duration_ms,
+                "replayed_fingerprints": cycle.replayed_fingerprints,
+                "strengthened_pairs": cycle.strengthened_pairs,
+                "pruned_pairs": cycle.pruned_pairs,
+                "pruned_activations": cycle.pruned_activations,
+                "consolidated_patterns": cycle.consolidated_patterns,
+                "energy_before": cycle.energy_before,
+                "energy_after": cycle.energy_after
+            })))
+        }
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     }
 }

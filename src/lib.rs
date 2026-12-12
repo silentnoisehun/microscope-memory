@@ -4,10 +4,9 @@
 
 pub mod archetype;
 pub mod attention;
+pub mod aware_graph;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod build;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod cache;
 pub mod config;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod doctor;
@@ -71,8 +70,6 @@ pub mod eureka;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod narrative;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod pipeline;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod reconsolidation;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod salience;
@@ -85,8 +82,6 @@ pub mod working_memory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod absentia;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod advanced_cognition;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod architecture_generator;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod architecture_simulator;
@@ -95,9 +90,14 @@ pub mod autopoiesis;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod chatgpt;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod code_graph;
 pub mod code_memory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cognitive_morphogenesis;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod companions;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod cryo;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod enforcement;
 #[cfg(not(target_arch = "wasm32"))]
@@ -106,6 +106,8 @@ pub mod executive;
 pub mod explicit_memory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod functional_plasticity;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod genome_sign;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod heuristic_decision;
 #[cfg(not(target_arch = "wasm32"))]
@@ -116,6 +118,8 @@ pub mod hyperfocus;
 pub mod implicit_memory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod impulse_control;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod inner_life;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod intent;
 pub mod keystore;
@@ -142,7 +146,11 @@ pub mod relevance;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod retrieval;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod reverie;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod spine;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod spine_bus;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod structural_plasticity;
 #[cfg(not(target_arch = "wasm32"))]
@@ -153,6 +161,8 @@ pub mod thought_graph;
 pub mod vagus;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod viz;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wavefield;
 pub mod zen_keystore;
 
 #[cfg(target_arch = "wasm32")]
@@ -176,9 +186,10 @@ pub use emotional_state::{emotional_prime_weight, EmotionalStateRing};
 #[cfg(not(target_arch = "wasm32"))]
 pub use reader::{
     append_emotion_log, build_emotions_from_log, emotional_similarity, format_emotion,
-    load_emotion_lookup, read_append_log, store_memory, store_memory_temporary,
-    store_memory_with_embedding, store_memory_with_emotion, store_memory_with_status, DataStore,
-    MicroscopeReader, RadialResult, ResultSet, EMOTION_DIMS, EMOTION_VECTOR_SIZE,
+    load_emotion_lookup, read_append_log, store_memory, store_memory_reverie,
+    store_memory_temporary, store_memory_with_embedding, store_memory_with_emotion,
+    store_memory_with_status, DataStore, MicroscopeReader, RadialResult, ResultSet, EMOTION_DIMS,
+    EMOTION_VECTOR_SIZE,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use types::{AppendEntry, BlockHeader, MemoryBlockHeader, MemoryQueryOptions, ProjectId};
@@ -287,6 +298,14 @@ pub fn content_coords(text: &str, layer: &str) -> (f32, f32, f32) {
     (ox + bx * 0.25, oy + by * 0.25, oz + bz * 0.25)
 }
 
+/// Hash-mock szemantikus koordináták — CSAK explicit `mock` providerhez.
+///
+/// Ez nem valódi szemantika: a hash-ből képzett vektoroknak semmi közük a
+/// jelentéshez. Kizárólag tesztekhez és az explicit `mock` providerhez való;
+/// soha nem szabad úgy viselkednie, mintha egy valódi modell kimenete lenne.
+/// A `none` providerhez nem tartozik szemantikus komponens (lásd
+/// `content_coords_blended_with_config`): a szemantika kikapcsolása nem
+/// hash-vektorokat jelent, hanem azok hiányát.
 fn semantic_coords(text: &str, weight: f32) -> Option<(f32, f32, f32)> {
     if weight <= 0.0 {
         return None;
@@ -308,8 +327,11 @@ fn semantic_coords(text: &str, weight: f32) -> Option<(f32, f32, f32)> {
 /// model.  The previous implementation always used the hash-based mock
 /// provider here, even when `semantic_weight` was non-zero, so raising the
 /// weight changed the hash blend rather than enabling semantic retrieval.
-/// The real provider is used only when explicitly configured; `none`/`mock`
-/// retain the old deterministic behavior for tests and offline builds.
+/// The real provider is used only when explicitly configured.  `none` means
+/// semantic search is off: there is no semantic component at all, so the
+/// result is the pure deterministic hash coordinate — a disabled semantic
+/// path must never be faked with hash vectors.  `mock` is an explicit
+/// test-only opt-in that retains the old deterministic hash behaviour.
 pub fn content_coords_blended_with_config(
     text: &str,
     layer: &str,
@@ -322,7 +344,8 @@ pub fn content_coords_blended_with_config(
     }
 
     let semantic = match embedding.provider.as_str() {
-        "none" | "mock" => semantic_coords(text, weight),
+        "none" => None,
+        "mock" => semantic_coords(text, weight),
         _ => {
             let provider =
                 embeddings::with_cached_provider(embedding, embedding.dim, |p| p.embed(text).ok());
@@ -359,22 +382,18 @@ pub fn embedding_provider_is_real(config: &crate::config::Embedding) -> bool {
     !matches!(config.provider.as_str(), "none" | "mock")
 }
 
+/// Legacy no-config entry point: deterministic hash coordinates ONLY.
+///
+/// Fail-closed: config nélkül a valódi provider ismeretlen, ezért ez a
+/// függvény soha nem kever szemantikus komponenst — a `weight` paramétert
+/// figyelmen kívül hagyja, és a tiszta hash-koordinátát adja vissza. Aki
+/// szemantikus keverést akar, a `content_coords_blended_with_config`-ot
+/// hívja a konfigurációval (CLI/MCP/build/store már azt használja); a
+/// hash-mockkal kevert régi viselkedés pontosan az a csendes divergencia
+/// volt, ami a bridge/daydream keresést eltérítette a CLI/MCP-től.
 pub fn content_coords_blended(text: &str, layer: &str, weight: f32) -> (f32, f32, f32) {
-    let (hx, hy, hz) = content_coords(text, layer);
-    if weight <= 0.0 {
-        return (hx, hy, hz);
-    }
-    match semantic_coords(text, weight) {
-        Some((sx, sy, sz)) => {
-            let w = weight.clamp(0.0, 1.0);
-            (
-                (1.0 - w) * hx + w * sx,
-                (1.0 - w) * hy + w * sy,
-                (1.0 - w) * hz + w * sz,
-            )
-        }
-        None => (hx, hy, hz),
-    }
+    let _ = weight;
+    content_coords(text, layer)
 }
 
 pub fn hex_str(bytes: &[u8]) -> String {
@@ -467,6 +486,56 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, crc16_ccitt(b"hello worl!"));
     }
+
+    #[test]
+    fn content_coords_blended_without_config_is_hash_only() {
+        // Fail-closed: config nélkül nincs szemantikus keverés — a weight
+        // nem változtathatja meg a koordinátát hash-mockkal.
+        let plain = content_coords("Réka Pécsen dolgozik", "long_term");
+        assert_eq!(
+            content_coords_blended("Réka Pécsen dolgozik", "long_term", 0.5),
+            plain
+        );
+        assert_eq!(
+            content_coords_blended("Réka Pécsen dolgozik", "long_term", 1.0),
+            plain
+        );
+    }
+
+    #[test]
+    fn content_coords_blended_with_config_none_is_hash_only() {
+        let embedding = crate::config::Embedding {
+            provider: "none".to_string(),
+            ..crate::config::Embedding::default()
+        };
+        let plain = content_coords("Réka Pécsen dolgozik", "long_term");
+        assert_eq!(
+            content_coords_blended_with_config(
+                "Réka Pécsen dolgozik",
+                "long_term",
+                0.8,
+                &embedding
+            ),
+            plain,
+            "provider=none must not fake a semantic component with hash vectors"
+        );
+    }
+
+    #[test]
+    fn content_coords_blended_with_config_mock_blends_explicitly() {
+        let embedding = crate::config::Embedding {
+            provider: "mock".to_string(),
+            ..crate::config::Embedding::default()
+        };
+        let plain = content_coords("Réka Pécsen dolgozik", "long_term");
+        let blended = content_coords_blended_with_config(
+            "Réka Pécsen dolgozik",
+            "long_term",
+            0.8,
+            &embedding,
+        );
+        assert_ne!(blended, plain, "explicit mock keeps the old hash blend");
+    }
 }
 
 // Additional modules for main binary
@@ -480,8 +549,6 @@ pub mod emotional_21d;
 pub mod epistemic;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod inner_monologue;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod mermaid;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod narrative_memory;
 #[cfg(not(target_arch = "wasm32"))]

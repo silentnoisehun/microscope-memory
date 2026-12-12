@@ -214,7 +214,7 @@ impl Default for Search {
             core_memory_freshness: true,
             core_memory_prefer_confirmed: true,
             emotional_bias_weight: 0.0,
-            emotion_21d_weight: 0.0,
+            emotion_21d_weight: 0.3,
         }
     }
 }
@@ -307,8 +307,13 @@ pub struct Embedding {
     pub use_gpu: bool,
 }
 
+/// Fail-closed default: no semantic provider. A fresh config must never
+/// silently run semantic search on hash vectors. `none` disables the
+/// semantic path entirely (pure lexical + spatial recall); a real model
+/// (`candle`, `bge-small`, `python`) or the explicit test-only `mock`
+/// must be chosen deliberately in the config file.
 fn default_provider() -> String {
-    "mock".to_string()
+    "none".to_string()
 }
 fn default_model() -> String {
     "sentence-transformers/all-MiniLM-L6-v2".to_string()
@@ -336,6 +341,13 @@ mod tests {
     #[test]
     fn default_semantic_gain_matches_measured_curve() {
         assert_eq!(default_semantic_rank_gain(), 1.5);
+    }
+
+    #[test]
+    fn default_embedding_provider_is_none_fail_closed() {
+        // A fresh config must never silently run on hash vectors.
+        assert_eq!(Embedding::default().provider, "none");
+        assert_eq!(default_provider(), "none");
     }
 }
 

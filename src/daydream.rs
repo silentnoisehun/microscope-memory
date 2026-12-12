@@ -56,11 +56,20 @@ pub fn daydream(config: &Config, seed: &str, steps: usize) -> Result<DaydreamRes
     };
 
     let mut ring = crate::emotional_state::EmotionalStateRing::load_or_init(output_dir);
-    let mut narrative_state = crate::narrative::NarrativeState::load_or_init(output_dir);
+    // A daydream NEM írja a közös narrative.bin-t: a merengés
+    // reverie-be kerül, külön álom-tárolóba (lásd reverie.rs).
+    // Korábban itt a narrative_state.update() belefolyt a rendszer
+    // normál narratívájába — ez szivárgás volt, most elvágtuk.
+    let mut local_narrative = seed.to_string();
 
     for step in 0..steps {
         // 1. Recall the seed
-        let (qx, qy, qz) = crate::content_coords_blended(&current_seed, "long_term", sw);
+        let (qx, qy, qz) = crate::content_coords_blended_with_config(
+            &current_seed,
+            "long_term",
+            sw,
+            &config.embedding,
+        );
         let (zoom_lo, zoom_hi) = (2, 4);
 
         let mut best_dist = f32::MAX;
@@ -77,6 +86,11 @@ pub fn daydream(config: &Config, seed: &str, steps: usize) -> Result<DaydreamRes
             for bi in 0..count {
                 let i = start + bi;
                 let hdr = reader.header(i as usize);
+                // Reverie-kizárás: a daydream seedje soha nem lehet álom-blokk,
+                // különben az álom visszacsorogna a merengés láncába.
+                if crate::reverie::is_reverie_text(reader.text(i as usize)) {
+                    continue;
+                }
                 let dx = hdr.x - qx;
                 let dy = hdr.y - qy;
                 let dz = hdr.z - qz;
@@ -119,15 +133,10 @@ pub fn daydream(config: &Config, seed: &str, steps: usize) -> Result<DaydreamRes
         let shift_after = ring.intensity();
         let emotion_shift = (shift_after - shift_before).abs();
 
-        // 4. Generate new narrative
-        let _ = narrative_state.update(
-            output_dir,
-            Some(&ring),
-            None,
-            None,
-            None,
-            Some(&format!("daydream: {}", safe_truncate(&best_text, 40))),
-        );
+        // 4. Új narratíva — csak helyben, a reverie-be, nem a közös
+        // narrative.bin-be. Az álom nem tény, ezért nem kerülhet be
+        // a rendszer normál narratívájába.
+        local_narrative = format!("Mira álma (daydream): {}", safe_truncate(&best_text, 40));
 
         result.steps.push(DaydreamStep {
             step,
@@ -144,8 +153,40 @@ pub fn daydream(config: &Config, seed: &str, steps: usize) -> Result<DaydreamRes
         current_seed = best_text;
     }
 
-    result.final_narrative = narrative_state.narrative.clone();
+    result.final_narrative = local_narrative;
     Ok(result)
+}
+
+/// A daydream lépéseiből reverie-bejegyzés készítése: a merengés
+/// jelentése és forrás blokkjai a külön álom-tárolóba kerülnek,
+/// álomként jelölve, soha nem tényként.
+pub fn to_reverie(result: &DaydreamResult, date: &str) -> crate::reverie::ReverieEntry {
+    let meaning = result
+        .steps
+        .iter()
+        .map(|s| s.associated_text.clone())
+        .collect::<Vec<_>>()
+        .join(" → ");
+    let prompt = crate::reverie::prompt_from_daydream(
+        &meaning,
+        &result
+            .steps
+            .iter()
+            .map(|s| s.associated_text.clone())
+            .collect::<Vec<_>>(),
+    );
+    let mut entry = crate::reverie::ReverieEntry::new(
+        date.to_string(),
+        format!(
+            "{} {} álma: {}",
+            crate::reverie::REVERIE_MARKER,
+            crate::reverie::DREAMER,
+            meaning
+        ),
+        prompt,
+    );
+    entry.source_blocks = result.steps.iter().map(|s| s.associated_block).collect();
+    entry
 }
 
 fn safe_truncate(s: &str, max: usize) -> String {
@@ -160,7 +201,7 @@ fn safe_truncate(s: &str, max: usize) -> String {
 pub fn format_daydream(result: &DaydreamResult, verbose: bool) -> String {
     let mut out = format!(
         "{} ({} steps)\n",
-        "DAYDREAM".cyan().bold(),
+        "DAYDREAM — MIRA ÁLMA".cyan().bold(),
         result.steps.len()
     );
     out.push_str(&format!(

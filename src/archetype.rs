@@ -218,6 +218,32 @@ impl ArchetypeState {
             .retain(|a| a.strength > 0.1 || a.reinforcement_count > 5);
     }
 
+    /// Match a query point against archetype centroids, before ranking.
+    ///
+    /// `match_archetype` needs the activated (already ranked) blocks, so it
+    /// can only run after a recall — too late to feed the attention signal
+    /// for that recall. This is the pre-ranking proxy: the nearest
+    /// archetype centroid to the query coordinates, scored by spatial
+    /// proximity (1.0 at the centroid, 0.0 at `CLUSTER_RADIUS`) times the
+    /// archetype strength, clamped to [0, 2] (the range `compute_attention`
+    /// accepts for this signal). No archetype in range scores 0.0.
+    pub fn match_query(&self, qx: f32, qy: f32, qz: f32) -> f32 {
+        let mut best = 0.0f32;
+        for archetype in &self.archetypes {
+            let (cx, cy, cz) = archetype.centroid;
+            let dist = ((qx - cx).powi(2) + (qy - cy).powi(2) + (qz - cz).powi(2)).sqrt();
+            if dist >= CLUSTER_RADIUS {
+                continue;
+            }
+            let proximity = 1.0 - dist / CLUSTER_RADIUS;
+            let score = archetype.strength * proximity;
+            if score > best {
+                best = score;
+            }
+        }
+        best.clamp(0.0, 2.0)
+    }
+
     /// Find which archetype (if any) a query activation best matches.
     pub fn match_archetype(&self, activated_blocks: &[(u32, f32)]) -> Option<(usize, f32)> {
         let activated_set: HashMap<u32, f32> = activated_blocks.iter().copied().collect();

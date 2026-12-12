@@ -49,6 +49,31 @@ function calls(w) {
   return readFileSync(w.calls, "utf8").trim().split("\n").map(JSON.parse);
 }
 
+test("pre-tool recalls from tool name + input and injects candidates", () => {
+  const w = workspace();
+  try {
+    const output = run(w, "pre-tool", { tool_name: "write_file", tool_input: { path: "x.rs", content: "corrected Monday marker" } });
+    assert.match(output, /Pre-Tool Context/);
+    assert.match(output, /corrected Monday marker/);
+    assert.doesNotMatch(output, /old stale summary/);
+    const c = calls(w);
+    assert.equal(c.length, 1);
+    assert.equal(c[0].args[0], "recall");
+    assert.equal(c[0].args[2], "20");
+    assert.equal(c[0].noLearn, "1");
+    assert.match(c[0].args[1], /write_file/);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("pre-tool with empty tool call does nothing and stays silent", () => {
+  const w = workspace();
+  try {
+    const output = run(w, "pre-tool", { tool_name: "", tool_input: "" });
+    assert.equal(output, "");
+    assert.throws(() => readFileSync(w.calls, "utf8"));
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
 test("prompt uses one whole-query recall, passes no-learn, and excludes old summaries", () => {
   const w = workspace();
   try {

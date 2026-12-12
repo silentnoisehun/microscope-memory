@@ -478,6 +478,11 @@ impl MicroscopeReader {
         if count > 0 {
             for i in start..(start + count) {
                 let h = self.header(i);
+                // Reverie-kizárás bit alapján is: álom-blokk soha nem
+                // lehet térbeli találat.
+                if h.is_reverie() {
+                    continue;
+                }
                 let dx = h.x - x;
                 let dy = h.y - y;
                 let dz = h.z - z;
@@ -489,6 +494,9 @@ impl MicroscopeReader {
         let appended = read_append_log(&append_path);
         for (ai, entry) in appended.iter().enumerate() {
             if entry.depth != zoom {
+                continue;
+            }
+            if crate::reverie::is_reverie_entry(entry) {
                 continue;
             }
             let dx = entry.x - x;
@@ -522,15 +530,21 @@ impl MicroscopeReader {
         let qz = zoom as f32 / 8.0;
         let mut results: Vec<(f32, usize, bool)> = (0..self.block_count)
             .into_par_iter()
-            .map(|i| {
+            .filter_map(|i| {
                 let h = unsafe { self.header_unchecked(i) };
-                (l2_dist_sq_simd(&h, x, y, z, qz, zw), i, true)
+                if h.is_reverie() {
+                    return None;
+                }
+                Some((l2_dist_sq_simd(&h, x, y, z, qz, zw), i, true))
             })
             .collect();
 
         let append_path = Path::new(&config.paths.output_dir).join("append.bin");
         let appended = read_append_log(&append_path);
         for (ai, entry) in appended.iter().enumerate() {
+            if crate::reverie::is_reverie_entry(entry) {
+                continue;
+            }
             let dx = entry.x - x;
             let dy = entry.y - y;
             let dz = entry.z - z;
@@ -571,7 +585,12 @@ impl MicroscopeReader {
             (start..(start + count))
                 .into_par_iter()
                 .filter_map(|i| {
+                    // Reverie-kizárás: álom-blokk soha nem lehet radial találat.
+                    // Bit az elsődleges (jelöletlen álom), marker a második vonal.
                     let h = self.header(i);
+                    if crate::reverie::is_reverie_block_text(&h, self.text(i)) {
+                        return None;
+                    }
                     let qz = depth as f32 / 8.0;
                     let dist_sq = l2_dist_sq_simd(&h, x, y, z, qz, 0.0); // no zoom weight for radial
                     if dist_sq <= radius_sq {
@@ -590,6 +609,10 @@ impl MicroscopeReader {
         let appended = read_append_log(&append_path);
         for (ai, entry) in appended.iter().enumerate() {
             if entry.depth != depth {
+                continue;
+            }
+            // Reverie-kizárás az append-log ágban is (bit + marker).
+            if crate::reverie::is_reverie_entry(entry) {
                 continue;
             }
             let dx = entry.x - x;
@@ -721,6 +744,15 @@ impl MicroscopeReader {
         let mut results: Vec<(u8, usize)> = candidates
             .into_par_iter()
             .filter_map(|i| {
+                // Reverie (álom) soha nem tény: a find-ág sem adhatja vissza,
+                // akkor sem, ha a jelölt blokk valahogy bekerült az indexbe.
+                // Bit az elsődleges (jelöletlen álom), marker a második vonal.
+                if crate::reverie::is_reverie_block_text(
+                    &unsafe { self.header_unchecked(i) },
+                    self.text(i),
+                ) {
+                    return None;
+                }
                 if self.text(i).to_lowercase().contains(&q) {
                     Some((unsafe { self.header_unchecked(i) }.depth, i))
                 } else {
@@ -769,6 +801,10 @@ impl MicroscopeReader {
             .filter_map(|i| {
                 let h = unsafe { self.header_unchecked(i) };
                 let text = self.text(i);
+                // Reverie-kizárás a ranked ágban is (phrase pass, bit + marker).
+                if crate::reverie::is_reverie_block_text(&h, text) {
+                    return None;
+                }
                 let low = text.to_lowercase();
                 if !low.contains(&q) {
                     return None;
@@ -792,6 +828,10 @@ impl MicroscopeReader {
                 .filter_map(|i| {
                     let h = unsafe { self.header_unchecked(i) };
                     let text = self.text(i);
+                    // Reverie-kizárás a ranked ág partial pass-ében is (bit + marker).
+                    if crate::reverie::is_reverie_block_text(&h, text) {
+                        return None;
+                    }
                     let low = text.to_lowercase();
                     if !low.contains(&q) && !q_terms.iter().any(|t| low.contains(*t)) {
                         return None;
@@ -885,6 +925,10 @@ impl MicroscopeReader {
         let mut main: Vec<(u8, usize, f32)> = self.find_text_ranked(query, k).into_iter().collect();
 
         for (idx, entry) in self.append_log.iter().enumerate() {
+            // Reverie-kizárás az append-log ágban is (bit + marker).
+            if crate::reverie::is_reverie_entry(entry) {
+                continue;
+            }
             let low = entry.text.to_lowercase();
             // Same partial-match rule as `find_text_ranked`: the hot append log
             // must not lose a hit that the main index would have kept.
@@ -925,6 +969,10 @@ impl MicroscopeReader {
         let append_path = Path::new(&config.paths.output_dir).join("append.bin");
         let appended = read_append_log(&append_path);
         results.extend(appended.iter().enumerate().filter_map(|(idx, entry)| {
+            // Reverie-kizárás az append-log ágban is (bit + marker).
+            if crate::reverie::is_reverie_entry(entry) {
+                return None;
+            }
             entry
                 .text
                 .to_lowercase()
@@ -993,6 +1041,9 @@ impl MicroscopeReader {
         if count > 0 {
             for i in start..(start + count) {
                 let h = self.header(i);
+                if h.is_reverie() {
+                    continue;
+                }
                 if !h.is_visible_to(opts.active_project, opts.include_global)
                     || h.importance < opts.min_importance
                 {
@@ -1009,6 +1060,9 @@ impl MicroscopeReader {
         let appended = read_append_log(&append_path);
         for (ai, entry) in appended.iter().enumerate() {
             if entry.depth != zoom {
+                continue;
+            }
+            if crate::reverie::is_reverie_entry(entry) {
                 continue;
             }
             if !entry_visible(entry, opts.active_project, opts.include_global)
@@ -1051,7 +1105,8 @@ impl MicroscopeReader {
             .into_par_iter()
             .filter_map(|i| {
                 let h = unsafe { self.header_unchecked(i) };
-                if !h.is_visible_to(opts.active_project, opts.include_global)
+                if h.is_reverie()
+                    || !h.is_visible_to(opts.active_project, opts.include_global)
                     || h.importance < opts.min_importance
                 {
                     return None;
@@ -1063,6 +1118,9 @@ impl MicroscopeReader {
         let append_path = Path::new(&config.paths.output_dir).join("append.bin");
         let appended = read_append_log(&append_path);
         for (ai, entry) in appended.iter().enumerate() {
+            if crate::reverie::is_reverie_entry(entry) {
+                continue;
+            }
             if !entry_visible(entry, opts.active_project, opts.include_global)
                 || entry.importance < opts.min_importance
             {
@@ -1108,7 +1166,12 @@ impl MicroscopeReader {
             (start..(start + count))
                 .into_par_iter()
                 .filter_map(|i| {
+                    // Reverie-kizárás: álom-blokk soha nem lehet radial találat.
+                    // Bit az elsődleges (jelöletlen álom), marker a második vonal.
                     let h = self.header(i);
+                    if crate::reverie::is_reverie_block_text(&h, self.text(i)) {
+                        return None;
+                    }
                     if !h.is_visible_to(opts.active_project, opts.include_global)
                         || h.importance < opts.min_importance
                     {
@@ -1136,6 +1199,10 @@ impl MicroscopeReader {
             if !entry_visible(entry, opts.active_project, opts.include_global)
                 || entry.importance < opts.min_importance
             {
+                continue;
+            }
+            // Reverie-kizárás az append-log ágban is (bit + marker).
+            if crate::reverie::is_reverie_entry(entry) {
                 continue;
             }
             let dx = entry.x - x;
@@ -1207,6 +1274,10 @@ impl MicroscopeReader {
                 {
                     return None;
                 }
+                // Reverie-kizárás a project-scoped find-ágban is (bit + marker).
+                if crate::reverie::is_reverie_block_text(&h, self.text(i)) {
+                    return None;
+                }
                 if self.text(i).to_lowercase().contains(&q) {
                     Some((h.depth, i))
                 } else {
@@ -1242,6 +1313,10 @@ impl MicroscopeReader {
             if !entry_visible(entry, opts.active_project, opts.include_global)
                 || entry.importance < opts.min_importance
             {
+                return None;
+            }
+            // Reverie-kizárás az append-log ágban is (bit + marker).
+            if crate::reverie::is_reverie_entry(entry) {
                 return None;
             }
             entry
@@ -1285,22 +1360,32 @@ fn parse_append_log(data: &[u8], strict: bool) -> Result<Vec<AppendEntry>, Strin
         && data.starts_with(b"APv")
         && !data.starts_with(b"APv2")
         && !data.starts_with(b"APv3")
+        && !data.starts_with(b"APv4")
     {
         return Err("unknown append log version".into());
     }
 
-    let (is_v2, is_v3) = if data.len() >= 4 {
-        (&data[0..4] == b"APv2", &data[0..4] == b"APv3")
+    let (is_v2, is_v3, is_v4) = if data.len() >= 4 {
+        (
+            &data[0..4] == b"APv2",
+            &data[0..4] == b"APv3",
+            &data[0..4] == b"APv4",
+        )
     } else {
-        (false, false)
+        (false, false, false)
     };
-    if is_v2 || is_v3 {
+    if is_v2 || is_v3 || is_v4 {
         pos = 4;
     }
 
     // v2: len(4)+lid(1)+imp(1)+depth(1)+coords(12) = 19
     // v3: len(4)+lid(1)+imp(1)+depth(1)+project_id(16)+coords(12) = 35
-    let header_size = if is_v3 {
+    // v4: v3 + flags(1) after the coords = 36; flags bit 7 = is_reverie
+    //     (provenance bit, see types::FLAG_REVERIE). v2/v3 entries read as
+    //     is_reverie=false and rely on the [ÁLOM] marker check instead.
+    let header_size = if is_v4 {
+        36
+    } else if is_v3 {
         35
     } else if is_v2 {
         19
@@ -1312,9 +1397,13 @@ fn parse_append_log(data: &[u8], strict: bool) -> Result<Vec<AppendEntry>, Strin
         let len = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
         let lid = data[pos + 4];
         let imp = data[pos + 5];
-        let depth = if is_v2 || is_v3 { data[pos + 6] } else { 4u8 };
+        let depth = if is_v2 || is_v3 || is_v4 {
+            data[pos + 6]
+        } else {
+            4u8
+        };
 
-        let project_id = if is_v3 {
+        let project_id = if is_v3 || is_v4 {
             let mut pid = [0u8; 16];
             pid.copy_from_slice(&data[pos + 7..pos + 23]);
             ProjectId(pid)
@@ -1322,7 +1411,7 @@ fn parse_append_log(data: &[u8], strict: bool) -> Result<Vec<AppendEntry>, Strin
             ProjectId::GLOBAL
         };
 
-        let coords_start = if is_v3 {
+        let coords_start = if is_v3 || is_v4 {
             pos + 23
         } else if is_v2 {
             pos + 7
@@ -1337,6 +1426,8 @@ fn parse_append_log(data: &[u8], strict: bool) -> Result<Vec<AppendEntry>, Strin
                 .try_into()
                 .unwrap(),
         );
+        // APv4 flags byte sits right after the coords.
+        let is_reverie = is_v4 && data[coords_start + 12] & crate::types::FLAG_REVERIE != 0;
         pos += header_size;
         if len > data.len() - pos {
             if strict {
@@ -1362,6 +1453,7 @@ fn parse_append_log(data: &[u8], strict: bool) -> Result<Vec<AppendEntry>, Strin
             z,
             emotion: [0.0f32; 21],
             project_id,
+            is_reverie,
         });
     }
     if strict && pos != data.len() {
@@ -1631,10 +1723,11 @@ fn is_leap(y: u64) -> bool {
     (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum AppendFormat {
     V2,
     V3,
+    V4,
 }
 
 fn detect_append_format(path: &Path, project_id: ProjectId) -> Result<AppendFormat, String> {
@@ -1645,6 +1738,8 @@ fn detect_append_format(path: &Path, project_id: ProjectId) -> Result<AppendForm
     };
     if data.is_empty() || data.starts_with(b"APv3") {
         Ok(AppendFormat::V3)
+    } else if data.starts_with(b"APv4") {
+        Ok(AppendFormat::V4)
     } else if data.starts_with(b"APv2") {
         if !project_id.is_global() {
             return Err(
@@ -1656,6 +1751,50 @@ fn detect_append_format(path: &Path, project_id: ProjectId) -> Result<AppendForm
     } else {
         Err("cannot append to a legacy or unknown append log format; consolidate it first".into())
     }
+}
+
+/// Write the given entries as a fresh APv4 append log (atomic temp +
+/// rename), stamping the reverie provenance bit on every entry that is
+/// already reverie (by bit or by marker). Returns the stamped count.
+pub(crate) fn write_append_log_v4(path: &Path, entries: &[AppendEntry]) -> Result<usize, String> {
+    let mut buf: Vec<u8> = Vec::new();
+    buf.extend_from_slice(b"APv4");
+    let mut stamped = 0usize;
+    for entry in entries {
+        let is_reverie = crate::reverie::is_reverie_entry(entry);
+        if is_reverie {
+            stamped += 1;
+        }
+        let text_bytes = entry.text.as_bytes();
+        buf.extend_from_slice(&(text_bytes.len() as u32).to_le_bytes());
+        buf.push(entry.layer_id);
+        buf.push(entry.importance);
+        buf.push(entry.depth);
+        buf.extend_from_slice(&entry.project_id.0);
+        buf.extend_from_slice(&entry.x.to_le_bytes());
+        buf.extend_from_slice(&entry.y.to_le_bytes());
+        buf.extend_from_slice(&entry.z.to_le_bytes());
+        buf.push(if is_reverie {
+            crate::types::FLAG_REVERIE
+        } else {
+            0
+        });
+        buf.extend_from_slice(text_bytes);
+    }
+    let tmp = path.with_extension("bin.tmp");
+    fs::write(&tmp, &buf).map_err(|e| format!("write migrated append log: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("rename migrated append log: {e}"))?;
+    Ok(stamped)
+}
+
+/// Rewrite the whole append log in APv4, stamping the reverie provenance bit
+/// on every entry that is already reverie (by bit or by marker). Used when
+/// the first explicit reverie store lands in a V3 log, and by the
+/// `migrate-reverie` migration. The caller holds the file lock; the rewrite
+/// is atomic (temp file + rename) so a crash cannot leave a half-migrated log.
+fn rewrite_append_log_v4(path: &Path) -> Result<usize, String> {
+    let entries = read_append_log_checked(path)?;
+    write_append_log_v4(path, &entries)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1670,6 +1809,7 @@ fn write_append_entry(
     z: f32,
     text_bytes: &[u8],
     format: AppendFormat,
+    is_reverie: bool,
 ) -> Result<(), String> {
     let write = |f: &mut fs::File, data: &[u8]| -> Result<(), String> {
         f.write_all(data)
@@ -1679,13 +1819,47 @@ fn write_append_entry(
     write(f, &[lid])?;
     write(f, &[importance])?;
     write(f, &[depth])?;
-    if matches!(format, AppendFormat::V3) {
+    if matches!(format, AppendFormat::V3 | AppendFormat::V4) {
         write(f, &project_id.0)?;
     }
     write(f, &x.to_le_bytes())?;
     write(f, &y.to_le_bytes())?;
     write(f, &z.to_le_bytes())?;
+    if matches!(format, AppendFormat::V4) {
+        write(
+            f,
+            &[if is_reverie {
+                crate::types::FLAG_REVERIE
+            } else {
+                0
+            }],
+        )?;
+    }
     write(f, text_bytes)?;
+    Ok(())
+}
+
+/// Store-út kapu: álomként jelölt szöveg soha nem kerülhet tényként a
+/// tény-tárolóba (append log, rétegfájl, timeline, open loops).
+/// Ez a tárolási szintű védelem: a marker-szövegre épülő olvasási szűrés
+/// csak második vonal — ami itt elutasítódik, az be sem kerül az indexbe.
+/// Az álom a reverie-tárolóba tartozik (`reverie::append_entry` /
+/// `reverie` és `dream-image` parancsok), nem ide. A `reverie` rétegnév
+/// ugyanígy tiltott: nincs ilyen tény-réteg, a `layer_to_id` csendben
+/// identity-re (0) képezné le.
+fn reject_reverie_store(text: &str, layer: &str) -> Result<(), String> {
+    if crate::reverie::is_reverie_text(text) {
+        return Err(
+            "refusing to store reverie-marked text as fact: dream content belongs in the reverie store (reverie / dream-image commands), not in fact memory"
+                .to_string(),
+        );
+    }
+    if layer.trim().eq_ignore_ascii_case("reverie") {
+        return Err(
+            "refusing to store into layer 'reverie': there is no such fact layer; dream content belongs in the reverie store"
+                .to_string(),
+        );
+    }
     Ok(())
 }
 
@@ -1717,6 +1891,7 @@ pub fn store_memory_temporary(
     layer: &str,
     importance: u8,
 ) -> Result<(), String> {
+    reject_reverie_store(text, layer)?;
     if text.len() > BLOCK_DATA_SIZE {
         return Err(format!(
             "memory is {} bytes; maximum is {} bytes (split it before storing)",
@@ -1754,6 +1929,7 @@ pub fn store_memory_temporary(
         let magic = match format {
             AppendFormat::V2 => b"APv2",
             AppendFormat::V3 => b"APv3",
+            AppendFormat::V4 => b"APv4",
         };
         file.write_all(magic)
             .map_err(|e| format!("write append log: {}", e))?;
@@ -1773,6 +1949,7 @@ pub fn store_memory_temporary(
         z,
         &text_bytes[..len],
         format,
+        false,
     )?;
 
     // Timeline log (always)
@@ -1890,7 +2067,61 @@ pub fn store_memory_with_status(
     status: Option<&str>,
     emotion: Option<[f32; 21]>,
 ) -> Result<(), String> {
-    store_memory_with_status_inner(config, text, layer, importance, status, emotion, None)
+    store_memory_with_status_inner(
+        config, text, layer, importance, status, emotion, None, false,
+    )
+}
+
+/// Store a dream/reverie entry with provenance.
+///
+/// The caller declares the text a dream (it may be unmarked — no `[ÁLOM]`
+/// marker is required). The entry is written to the append log with the
+/// `is_reverie` provenance bit (APv4), and it is deliberately NOT written to
+/// the layer file, the timeline, open loops or the emotion log, and it gets
+/// no embedding: a dream must never become a fact by any side channel. It
+/// stays durable in the append log, invisible to every fact read path, and
+/// is readable only through the reverie store (`reverie` / `dream-image`
+/// commands). The `reverie` layer name stays refused: there is no such fact
+/// layer, and the bit — not the layer — carries the provenance.
+pub fn store_memory_reverie(
+    config: &Config,
+    text: &str,
+    layer: &str,
+    importance: u8,
+) -> Result<(), String> {
+    store_memory_with_status_inner(config, text, layer, importance, None, None, None, true)?;
+    // The flagged append entry alone is invisible to the `reverie`
+    // listing, which reads the reverie ledger (`output/reverie.bin`).
+    // Until 2026-12-11 this function never wrote the ledger, so a dream
+    // stored through `store --reverie` / MCP `is_reverie` was correctly
+    // blind to fact recall but could not be listed back — the dream
+    // separation worked, the dream read-back did not (found by the
+    // memory-engine comparison probe, isolated copy). Write the ledger
+    // entry too, deduplicated by (date, meaning) so a retry after a
+    // partial failure does not duplicate the dream in the listing.
+    let output_dir = Path::new(&config.paths.output_dir);
+    let layers_dir = Path::new(&config.paths.layers_dir);
+    // Strip MCP transport tag (`[sid-0042] `) — it is not part of the dream.
+    let meaning = match text.strip_prefix("[sid-") {
+        Some(rest) => rest
+            .split_once("] ")
+            .map(|(_, tail)| tail)
+            .unwrap_or(text),
+        None => text,
+    };
+    let date = crate::reverie::today_date();
+    let already = crate::reverie::load_entries(output_dir)
+        .iter()
+        .any(|entry| entry.date == date && entry.meaning == meaning);
+    if !already {
+        let entry = crate::reverie::ReverieEntry::new(
+            date,
+            meaning.to_string(),
+            crate::reverie::prompt_from_daydream(meaning, &[]),
+        );
+        crate::reverie::append_entry(output_dir, layers_dir, &entry)?;
+    }
+    Ok(())
 }
 
 /// Store a memory whose embedding the caller has already computed.
@@ -1906,9 +2137,12 @@ pub fn store_memory_with_embedding(
     importance: u8,
     embedding: Option<Vec<f32>>,
 ) -> Result<(), String> {
-    store_memory_with_status_inner(config, text, layer, importance, None, None, embedding)
+    store_memory_with_status_inner(
+        config, text, layer, importance, None, None, embedding, false,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn store_memory_with_status_inner(
     config: &Config,
     text: &str,
@@ -1917,7 +2151,21 @@ fn store_memory_with_status_inner(
     status: Option<&str>,
     emotion: Option<[f32; 21]>,
     precomputed: Option<Vec<f32>>,
+    is_reverie: bool,
 ) -> Result<(), String> {
+    if is_reverie {
+        // Explicit dream store: the marker gate does not apply (the caller
+        // already declared it a dream), but the `reverie` layer name is
+        // still refused — provenance rides on the bit, not on a layer.
+        if layer.trim().eq_ignore_ascii_case("reverie") {
+            return Err(
+                "refusing to store into layer 'reverie': there is no such fact layer; dream content belongs in the reverie store"
+                    .to_string(),
+            );
+        }
+    } else {
+        reject_reverie_store(text, layer)?;
+    }
     if text.len() > BLOCK_DATA_SIZE {
         return Err(format!(
             "memory is {} bytes; maximum is {} bytes (split it before storing)",
@@ -1946,7 +2194,34 @@ fn store_memory_with_status_inner(
 
     // Determine compatibility before opening for append. In particular, a
     // headerless v1 log must not be followed by v3 records.
-    let format = detect_append_format(&append_path, config.project_id)?;
+    // A reverie entry needs APv4 (flags byte). A V2 log cannot carry it at
+    // all; a V3 log is migrated in place (atomic rewrite) first.
+    let mut format = detect_append_format(&append_path, config.project_id)?;
+    if is_reverie {
+        match format {
+            AppendFormat::V2 => {
+                return Err(
+                    "cannot store reverie into a legacy APv2 append log; consolidate it first"
+                        .into(),
+                );
+            }
+            AppendFormat::V3 => {
+                // An empty/missing log needs no migration: rewriting it
+                // would write the APv4 magic, and the needs_magic branch
+                // below would write it a second time, corrupting the log
+                // ("incomplete append record" on the next store — found
+                // 2026-12-11 in a fresh environment).
+                if !needs_magic {
+                    let _ = rewrite_append_log_v4(&append_path)?;
+                }
+                format = AppendFormat::V4;
+            }
+            AppendFormat::V4 => {}
+        }
+        if needs_magic {
+            format = AppendFormat::V4;
+        }
+    }
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1957,6 +2232,7 @@ fn store_memory_with_status_inner(
         let magic = match format {
             AppendFormat::V2 => b"APv2",
             AppendFormat::V3 => b"APv3",
+            AppendFormat::V4 => b"APv4",
         };
         file.write_all(magic)
             .map_err(|e| format!("write append log: {}", e))?;
@@ -1976,6 +2252,7 @@ fn store_memory_with_status_inner(
         z,
         &text_bytes[..len],
         format,
+        is_reverie,
     )?;
     file.flush()
         .map_err(|e| format!("flush append log: {}", e))?;
@@ -1990,6 +2267,26 @@ fn store_memory_with_status_inner(
     // to re-acquire the lock without deadlocking.
     drop(file);
     drop(_lock);
+
+    if is_reverie {
+        // A dream stops here: no embedding, no layer-file mirror, no
+        // timeline row, no open loop, no emotion log, no store counter, no
+        // auto-rebuild. Every one of those is a side channel through which
+        // a dream could resurface as fact.
+        eprintln!(
+            "  {} D{} [{}/{}] ({:.3},{:.3},{:.3}) {} [reverie, bit-set, fact paths blind]",
+            "STORED".green().bold(),
+            depth,
+            layer,
+            layer_color(lid),
+            x,
+            y,
+            z,
+            safe_truncate(text, 60)
+        );
+        eprintln!("  {} ns", t0.elapsed().as_nanos());
+        return Ok(());
+    }
 
     // Append-log vector: embed the stored text once so the semantic path can
     // reach it before the next rebuild (see `embed_appended_entry_with`). Done
@@ -2268,19 +2565,34 @@ pub fn build_emotions_from_log(output_dir: &Path, reader: &MicroscopeReader) -> 
         let _text = String::from_utf8_lossy(&data[i..text_end]).to_string();
         i = text_end;
 
-        // Find closest block by content coords
-        let (tx, ty, tz) = crate::content_coords(&_text, "emotional");
+        // Find closest block by content coords.
+        //
+        // The log entry does not record which layer the text was stored
+        // in, and `content_coords` adds a per-layer offset — so matching
+        // only against the "emotional" offset missed the block itself
+        // whenever the text lived in another layer (e.g. long_term: the
+        // offset difference alone is 0.14 squared, over the 0.1 gate, so
+        // the emotion landed on a random nearby block or nowhere). Try
+        // every layer's offset and keep the closest block overall; the
+        // true block (same text, its own layer) sits at distance ~0 and
+        // always wins over an accidental neighbour.
+        let targets: Vec<(f32, f32, f32)> = crate::LAYER_NAMES
+            .iter()
+            .map(|layer| crate::content_coords(&_text, layer))
+            .collect();
         let mut best_dist = f32::MAX;
         let mut best_idx = 0;
         for bi in 0..reader.block_count {
             let h = reader.header(bi);
-            let dx = h.x - tx;
-            let dy = h.y - ty;
-            let dz = h.z - tz;
-            let d = dx * dx + dy * dy + dz * dz;
-            if d < best_dist {
-                best_dist = d;
-                best_idx = bi;
+            for &(tx, ty, tz) in &targets {
+                let dx = h.x - tx;
+                let dy = h.y - ty;
+                let dz = h.z - tz;
+                let d = dx * dx + dy * dy + dz * dz;
+                if d < best_dist {
+                    best_dist = d;
+                    best_idx = bi;
+                }
             }
         }
         if best_dist < 0.1 {
@@ -2314,6 +2626,130 @@ pub fn format_emotion(emotion: &[f32; 21]) -> String {
     } else {
         parts.join(", ")
     }
+}
+
+/// Outcome of [`migrate_reverie`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MigrateReverieOutcome {
+    /// Index blocks stamped with the reverie provenance bit.
+    pub blocks_stamped: usize,
+    /// Index blocks examined in total.
+    pub blocks_total: usize,
+    /// Blocks in a legacy 32-byte header index, which has no flags byte and
+    /// therefore cannot be stamped (rebuild to MSC4 first).
+    pub blocks_skipped_legacy: usize,
+    /// Append-log entries stamped with the bit during the APv4 rewrite.
+    pub append_stamped: usize,
+    /// Append-log entries in total.
+    pub append_total: usize,
+}
+
+/// Migration: stamp the reverie provenance bit on every block that is
+/// already dream content, so the bit-based read filters apply to indexes
+/// built before the bit existed.
+///
+/// - Main index (`microscope.bin`): for each MSC4 (50-byte) header whose
+///   block text contains the `[ÁLOM]`/`[ALOM]` marker, set flags bit 7
+///   in place. The patch touches only the flags byte; block data, coords,
+///   depth ranges and the Merkle tree (built over block *data*, not
+///   headers) are unchanged, so no rebuild and no re-embedding is needed.
+///   A legacy MSC3 index (32-byte headers, no flags byte) is left alone
+///   and reported in `blocks_skipped_legacy`.
+/// - Append log (`append.bin`): rewritten to APv4 with the bit set on
+///   marker-tagged entries (and on entries that already carry it).
+///
+/// The migration is idempotent: a second run stamps nothing new. It takes
+/// the file lock, so no concurrent store can interleave.
+pub fn migrate_reverie(config: &Config) -> Result<MigrateReverieOutcome, String> {
+    let _lock = FileLock::acquire(config)?;
+    let output_dir = Path::new(&config.paths.output_dir);
+    let mut outcome = MigrateReverieOutcome::default();
+
+    // ── Main index ──
+    let meta_path = output_dir.join("meta.bin");
+    let hdr_path = output_dir.join("microscope.bin");
+    let dat_path = output_dir.join("data.bin");
+    if meta_path.exists() && hdr_path.exists() && dat_path.exists() {
+        let meta = fs::read(&meta_path).map_err(|e| format!("read meta.bin: {e}"))?;
+        if meta.len() < 12 {
+            return Err("meta.bin too small".to_string());
+        }
+        let magic = &meta[0..4];
+        let header_stride = if magic == b"MSC4" {
+            HEADER_SIZE
+        } else if magic == b"MSCM" || magic == b"MSC2" || magic == b"MSC3" {
+            LEGACY_HEADER_SIZE
+        } else {
+            return Err("invalid magic: expected MSCM, MSC2, MSC3 or MSC4".to_string());
+        };
+        let block_count = u32::from_le_bytes(
+            meta[8..12]
+                .try_into()
+                .map_err(|_| "meta.bin: bad block_count bytes")?,
+        ) as usize;
+        outcome.blocks_total = block_count;
+        if header_stride == LEGACY_HEADER_SIZE {
+            outcome.blocks_skipped_legacy = block_count;
+        } else {
+            let mut hdr_bytes =
+                fs::read(&hdr_path).map_err(|e| format!("read microscope.bin: {e}"))?;
+            let dat_bytes = fs::read(&dat_path).map_err(|e| format!("read data.bin: {e}"))?;
+            if hdr_bytes.len() < block_count * header_stride {
+                return Err(format!(
+                    "microscope.bin is {} bytes but meta.bin claims {} blocks",
+                    hdr_bytes.len(),
+                    block_count
+                ));
+            }
+            for i in 0..block_count {
+                let off = i * header_stride;
+                // flags byte is the last byte of the 50-byte MSC4 header.
+                if hdr_bytes[off + HEADER_SIZE - 1] & crate::types::FLAG_REVERIE != 0 {
+                    continue; // already stamped
+                }
+                let data_offset =
+                    u32::from_le_bytes(hdr_bytes[off + 18..off + 22].try_into().unwrap()) as usize;
+                let data_len =
+                    u16::from_le_bytes(hdr_bytes[off + 22..off + 24].try_into().unwrap()) as usize;
+                let end = data_offset.saturating_add(data_len).min(dat_bytes.len());
+                if data_offset > dat_bytes.len() {
+                    continue;
+                }
+                let text = std::str::from_utf8(&dat_bytes[data_offset..end]).unwrap_or("");
+                if crate::reverie::is_reverie_text(text) {
+                    hdr_bytes[off + HEADER_SIZE - 1] |= crate::types::FLAG_REVERIE;
+                    outcome.blocks_stamped += 1;
+                }
+            }
+            if outcome.blocks_stamped > 0 {
+                let tmp = hdr_path.with_extension("bin.tmp");
+                fs::write(&tmp, &hdr_bytes)
+                    .map_err(|e| format!("write migrated microscope.bin: {e}"))?;
+                fs::rename(&tmp, &hdr_path)
+                    .map_err(|e| format!("rename migrated microscope.bin: {e}"))?;
+            }
+        }
+    }
+
+    // ── Append log ──
+    let append_path = output_dir.join("append.bin");
+    if append_path.exists() {
+        let data = fs::read(&append_path).map_err(|e| format!("read append log: {e}"))?;
+        if !data.is_empty() {
+            let entries = read_append_log_checked(&append_path)?;
+            outcome.append_total = entries.len();
+            if data.starts_with(b"APv4") {
+                outcome.append_stamped = entries
+                    .iter()
+                    .filter(|e| crate::reverie::is_reverie_entry(e))
+                    .count();
+            } else {
+                outcome.append_stamped = rewrite_append_log_v4(&append_path)?;
+            }
+        }
+    }
+
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -2462,7 +2898,7 @@ pub fn relevance_score(query: &str, query_terms: &[&str], text_lower: &str, impo
 
 #[cfg(test)]
 mod relevance_tests {
-    use super::relevance_score;
+    use super::{read_append_log, relevance_score, rewrite_append_log_v4};
 
     fn score(query: &str, text: &str, importance: u8) -> f32 {
         let q = query.to_lowercase();
@@ -2504,5 +2940,147 @@ mod relevance_tests {
         let full = score("pine nut allergy", "The user has a pine nut allergy.", 5);
         let partial = score("pine nut allergy", "The user mentioned pine once.", 5);
         assert!(full > partial);
+    }
+
+    #[test]
+    fn store_gate_rejects_reverie_marked_text() {
+        assert!(
+            crate::reader::reject_reverie_store("[ÁLOM] üvegváros a tengerparton", "session")
+                .is_err()
+        );
+        assert!(
+            crate::reader::reject_reverie_store("[ALOM] üvegváros a tengerparton", "session")
+                .is_err()
+        );
+        assert!(crate::reader::reject_reverie_store("Réka Pécsen dolgozik", "long_term").is_ok());
+    }
+
+    #[test]
+    fn store_gate_rejects_reverie_layer() {
+        assert!(crate::reader::reject_reverie_store("valami álom", "reverie").is_err());
+        assert!(crate::reader::reject_reverie_store("valami álom", "Reverie").is_err());
+    }
+
+    #[test]
+    fn append_log_v4_roundtrip_preserves_reverie_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("append.bin");
+        // Hand-built APv4 log: one fact, one unmarked dream (bit set).
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend_from_slice(b"APv4");
+        for (text, is_reverie) in [
+            ("Réka Pécsen dolgozik", false),
+            ("Réka álmában repülő autóval közlekedett", true),
+        ] {
+            let tb = text.as_bytes();
+            buf.extend_from_slice(&(tb.len() as u32).to_le_bytes());
+            buf.push(3); // layer long_term
+            buf.push(5); // importance
+            buf.push(4); // depth
+            buf.extend_from_slice(&[0u8; 16]); // project GLOBAL
+            buf.extend_from_slice(&0.1f32.to_le_bytes());
+            buf.extend_from_slice(&0.2f32.to_le_bytes());
+            buf.extend_from_slice(&0.3f32.to_le_bytes());
+            buf.push(if is_reverie {
+                crate::types::FLAG_REVERIE
+            } else {
+                0
+            });
+            buf.extend_from_slice(tb);
+        }
+        std::fs::write(&path, &buf).unwrap();
+        let entries = read_append_log(&path);
+        assert_eq!(entries.len(), 2);
+        assert!(!entries[0].is_reverie);
+        assert!(entries[1].is_reverie);
+        assert!(crate::reverie::is_reverie_entry(&entries[1]));
+        assert!(!crate::reverie::is_reverie_entry(&entries[0]));
+    }
+
+    #[test]
+    fn append_log_v3_still_reads_as_not_reverie() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("append.bin");
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend_from_slice(b"APv3");
+        let text = "Réka Pécsen dolgozik";
+        let tb = text.as_bytes();
+        buf.extend_from_slice(&(tb.len() as u32).to_le_bytes());
+        buf.push(3);
+        buf.push(5);
+        buf.push(4);
+        buf.extend_from_slice(&[0u8; 16]);
+        buf.extend_from_slice(&0.1f32.to_le_bytes());
+        buf.extend_from_slice(&0.2f32.to_le_bytes());
+        buf.extend_from_slice(&0.3f32.to_le_bytes());
+        buf.extend_from_slice(tb);
+        std::fs::write(&path, &buf).unwrap();
+        let entries = read_append_log(&path);
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].is_reverie);
+    }
+
+    #[test]
+    fn rewrite_append_log_v4_stamps_marker_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("append.bin");
+        // V3 log with a marker-tagged dream and a fact.
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend_from_slice(b"APv3");
+        for text in ["[ÁLOM] üvegváros", "Réka Pécsen dolgozik"] {
+            let tb = text.as_bytes();
+            buf.extend_from_slice(&(tb.len() as u32).to_le_bytes());
+            buf.push(3);
+            buf.push(5);
+            buf.push(4);
+            buf.extend_from_slice(&[0u8; 16]);
+            buf.extend_from_slice(&0.1f32.to_le_bytes());
+            buf.extend_from_slice(&0.2f32.to_le_bytes());
+            buf.extend_from_slice(&0.3f32.to_le_bytes());
+            buf.extend_from_slice(tb);
+        }
+        std::fs::write(&path, &buf).unwrap();
+        let stamped = rewrite_append_log_v4(&path).unwrap();
+        assert_eq!(stamped, 1);
+        let entries = read_append_log(&path);
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].is_reverie);
+        assert!(!entries[1].is_reverie);
+        assert!(std::fs::read(&path).unwrap().starts_with(b"APv4"));
+    }
+
+    #[test]
+    fn block_header_reverie_bit_roundtrip() {
+        let mut h = crate::types::BlockHeader {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            zoom: 0.0,
+            depth: 4,
+            layer_id: 3,
+            data_offset: 0,
+            data_len: 0,
+            parent_idx: 0,
+            child_count: 0,
+            crc16: [0, 0],
+            project_id: crate::types::ProjectId::GLOBAL,
+            importance: 5,
+            flags: 0,
+        };
+        assert!(!h.is_reverie());
+        // Epistemic class bits 0-2 must survive the reverie bit.
+        h.flags = crate::epistemic::EpistemicClass::Evidence.into_flags(h.flags);
+        h.set_reverie(true);
+        assert!(h.is_reverie());
+        assert_eq!(
+            crate::epistemic::EpistemicClass::from_flags(h.flags),
+            crate::epistemic::EpistemicClass::Evidence
+        );
+        h.set_reverie(false);
+        assert!(!h.is_reverie());
+        assert_eq!(
+            crate::epistemic::EpistemicClass::from_flags(h.flags),
+            crate::epistemic::EpistemicClass::Evidence
+        );
     }
 }

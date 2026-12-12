@@ -180,9 +180,51 @@ unsafe fn horizontal_sum_ps256(v: std::arch::x86_64::__m256) -> f32 {
     _mm_cvtss_f32(result)
 }
 
-/// Mock embedding provider for testing
+/// Mock embedding provider for testing — explicit opt-in only.
+///
+/// Hash-based vectors with no semantic content. This provider exists so
+/// tests can exercise the vector plumbing without a model; it must never
+/// be the default and never be a silent fallback (see `provider_from_config`).
 pub struct MockEmbeddingProvider {
     dimension: usize,
+}
+
+/// Fail-closed provider for `provider = "none"`: semantic embeddings are
+/// disabled, so every embed call fails loudly instead of returning
+/// plausible-looking hash vectors. Callers that need a vector must check
+/// the provider first or handle the error; none of them may silently
+/// continue with meaningless numbers.
+pub struct DisabledEmbeddingProvider {
+    dimension: usize,
+}
+
+impl DisabledEmbeddingProvider {
+    pub fn new(dimension: usize) -> Self {
+        Self { dimension }
+    }
+}
+
+fn disabled_error() -> EmbeddingError {
+    EmbeddingError::ApiError(
+        "embedding provider is 'none': semantic embeddings are disabled; \
+         set [embedding] provider to a real model (candle / bge-small / python) \
+         or to 'mock' explicitly for tests"
+            .to_string(),
+    )
+}
+
+impl EmbeddingProvider for DisabledEmbeddingProvider {
+    fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbeddingError> {
+        Err(disabled_error())
+    }
+
+    fn embed_batch(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        Err(disabled_error())
+    }
+
+    fn dimension(&self) -> usize {
+        self.dimension
+    }
 }
 
 impl MockEmbeddingProvider {
@@ -422,11 +464,10 @@ impl EmbeddingProvider for PythonEmbeddingProvider {
 /// every query. The MCP server is the case that matters — one process, many
 /// queries — and it was doing exactly that.
 ///
-/// The cache is keyed by the configuration, so a different provider, model or
-/// dimension rebuilds it. A construction that falls back to the mock is cached
-/// like any other value: `provider_from_config` reports the fallback on stderr
-/// and returns a working provider either way, so caching it cannot hide an
-/// error. A panic inside `f` must not poison the cache for the next call, so the
+/// A cache is keyed by the configuration, so a different provider, model or
+/// dimension rebuilds it. A construction failure for a real provider exits
+/// the process loudly (see `provider_from_config`); nothing here falls back
+/// to the mock. A panic inside `f` must not poison the cache for the next call, so the
 /// lock recovers rather than propagating.
 pub fn with_cached_provider<R>(
     cfg: &crate::config::Embedding,
@@ -459,8 +500,10 @@ pub fn with_cached_provider<R>(
 
 /// Build the embedding provider requested by config with an honest fallback:
 /// a configured provider that cannot be initialized is reported on stderr
-/// instead of silently degrading to the mock. The mock is returned for
-/// "mock"/"none" (and as a last resort), with `idx_dim` as its dimension.
+/// instead of silently degrading to the mock. The mock is returned only for
+/// an explicit `"mock"` (test-only opt-in); `"none"` returns a provider
+/// whose every embed call fails loudly, so disabled semantics can never
+/// produce plausible-looking hash vectors.
 pub fn provider_from_config(
     cfg: &crate::config::Embedding,
     idx_dim: usize,
@@ -515,7 +558,8 @@ pub fn provider_from_config(
                 std::process::exit(2);
             }
         }
-        "none" | "mock" => Box::new(MockEmbeddingProvider::new(idx_dim)),
+        "none" => Box::new(DisabledEmbeddingProvider::new(idx_dim)),
+        "mock" => Box::new(MockEmbeddingProvider::new(idx_dim)),
         "bge-small" => {
             #[cfg(feature = "embeddings")]
             {
@@ -1038,6 +1082,29 @@ mod tests {
         // Check normalization
         let norm: f32 = embedding.iter().map(|x| x * x).sum::<f32>().sqrt();
         assert!((norm - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn provider_none_fails_closed_instead_of_hash_vectors() {
+        let cfg = crate::config::Embedding {
+            provider: "none".to_string(),
+            dim: 128,
+            ..crate::config::Embedding::default()
+        };
+        let provider = provider_from_config(&cfg, 128);
+        assert!(provider.embed("test text").is_err());
+        assert!(provider.embed_batch(&["a".to_string()]).is_err());
+    }
+
+    #[test]
+    fn provider_mock_is_explicit_only_and_still_works() {
+        let cfg = crate::config::Embedding {
+            provider: "mock".to_string(),
+            dim: 128,
+            ..crate::config::Embedding::default()
+        };
+        let provider = provider_from_config(&cfg, 128);
+        assert_eq!(provider.embed("test text").unwrap().len(), 128);
     }
 
     #[test]

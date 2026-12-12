@@ -16,8 +16,10 @@
 //!   penalty**: when there's genuine structural evidence of emotional
 //!   processing (multiple episodes, strong evidence), the penalty for
 //!   inferring phenomenological experience from functional state is
-//!   reduced. This doesn't remove the penalty — it acknowledges that
-//!   strong structural evidence makes the inference less of a leap.
+//!   eased. "Eased" here means the penalty *factor* rises toward 1.0
+//!   (see `modulate`): the factor multiplies the step's confidence, so
+//!   a higher factor keeps more confidence — the inference is less of
+//!   a leap. The penalty is never removed, only softened.
 //!
 //! The key insight: emotions don't *override* the epistemic gate.
 //! They *modulate* it. The gate still blocks — but it knows the
@@ -43,8 +45,15 @@ pub struct EmotionalGateConfig {
     /// At 0.15, full positive valence (+1.0) adds 0.15 to the narrative threshold.
     pub valence_narrative_tighten: f64,
     /// How much emotional intensity relieves the FunctionalToPhenomenological
-    /// penalty (0.0–0.3). At 0.20, full intensity reduces the penalty by 0.20.
-    /// Example: penalty 0.45 → 0.45 - 0.20 = 0.25 (less harsh).
+    /// penalty (0.0–0.3). The penalty is a *factor* (0.0–1.0) that multiplies
+    /// the step's confidence (`epistemic_core::rules::RuleRegistry::penalty`,
+    /// default 0.45 for this rule), so relieving it means RAISING the factor
+    /// toward 1.0 — the inference keeps more of its confidence.
+    /// At 0.20, full intensity raises the factor by 0.20.
+    /// Example: factor 0.45 → 0.45 + 0.20 = 0.65 (less harsh).
+    /// (The old comment here had the arithmetic backwards, 0.45 − 0.20 = 0.25:
+    /// 0.25 would keep *less* confidence, i.e. a harsher penalty, not relief.
+    /// Code and test were already correct — only this comment was wrong.)
     pub intensity_functional_relief: f64,
 }
 
@@ -89,7 +98,11 @@ impl EmotionalGateConfig {
         let valence_boost = self.valence_narrative_tighten * valence_mag;
         config.min_narrative = (config.min_narrative + valence_boost).clamp(0.0, 1.0);
 
-        // Intensity relieves FunctionalToPhenomenological penalty
+        // Intensity relieves the FunctionalToPhenomenological penalty.
+        // "Relief" = the penalty FACTOR rises toward 1.0 (less harsh),
+        // it is NOT subtracted: the factor multiplies confidence, so
+        // current + relief keeps more confidence than current alone.
+        // E.g. default factor 0.45, relief 0.15 → 0.60.
         let intensity = pad.intensity();
         let relief = self.intensity_functional_relief * intensity;
         let current_penalty = config

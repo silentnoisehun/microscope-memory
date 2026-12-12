@@ -328,3 +328,59 @@ fn store_validates_before_writing_and_reports_partial_atom_failure() {
     assert_eq!(entries.len(), 1);
     assert!(entries[0].text.contains("stored but atom failed"));
 }
+
+/// A `memory_store` eszköz a tárolás után jegyzi a Spine-buszon a
+/// store-t — direkt `microscope-mem mcp` indításnál is nő a MEM_STORES
+/// számláló, nem csak loop.sh-ból (az audit 7. pontja). A scratch
+/// config saját output_dir-jében él a busz, így a teszt a fejlesztő
+/// valódi `output/state_bus.bin`-jét nem érinti.
+#[test]
+fn memory_store_records_spine_bus() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config = scratch_config(tmp.path());
+    // A default config read-only: a write-eszközöket a szerver
+    // elutasítja, ezért a scratch configot itt írhatóra kell állítani
+    // (ugyanaz a minta, mint a `store_validates_...` tesztben).
+    let mut writable: microscope_memory::config::Config =
+        toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    writable.hooks.read_only = false;
+    std::fs::write(&config, toml::to_string(&writable).unwrap()).unwrap();
+    let output_dir = tmp.path().join("data");
+    let mut child = spawn(&config);
+    let input = format!(
+        "{}\n{}\n",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": "memory_store",
+                          "arguments": {"text": "Spine bus test memory",
+                                        "layer": "long_term", "importance": 5}}}),
+    );
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        stdin.write_all(input.as_bytes()).unwrap();
+    }
+    drop(child.stdin.take());
+    let mut raw = Vec::new();
+    if let Some(mut o) = child.stdout.take() {
+        let _ = o.read_to_end(&mut raw);
+    }
+    let _ = child.wait();
+    let out = parse_frames(&raw);
+    assert_eq!(out.len(), 2, "expected initialize + tools/call: {out:?}");
+    let text = out[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        text.contains("Stored memory"),
+        "store must succeed, got: {text}"
+    );
+    let bus = microscope_memory::spine_bus::SpineBus::thaw(&output_dir.join("state_bus.bin"))
+        .expect("state_bus.bin must exist after memory_store");
+    assert_eq!(bus.mem_stores(), 1, "MEM_STORES must count the MCP store");
+    assert_eq!(
+        bus.active_layer(),
+        microscope_memory::layer_to_id("long_term") as u32,
+        "ACTIVE_LAYER must be the layer actually written"
+    );
+    assert!(bus.tick_count() >= 1);
+}

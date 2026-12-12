@@ -150,6 +150,83 @@ pub fn apply_confidence_boost(distance: f32, confidence: u8) -> f32 {
     distance / (1.0 + (confidence as f32 * 0.001))
 }
 
+/// Apply a recall-frequency boost to the rank distance.
+///
+/// `count` is how many times this block has been returned in a top-k
+/// recall (the Hebbian `activation_count`, incremented once per recall in
+/// which the block was a hit). The boost is logarithmic and capped, so
+/// frequency can order near-ties but can never rescue an unrelated memory
+/// or outrank the semantic and lexical signals:
+///
+/// `boost = max_boost * ln(1 + count) / ln(6)`, capped at `max_boost`.
+///
+/// With the shipped cap `max_boost = 0.10`: count 0 -> no change,
+/// count 1 -> distance / 1.039, count 5 -> distance / 1.10, count >= 5 ->
+/// distance / 1.10 (the full 10% at most, never more). A missing count is
+/// not a negative signal: count 0 keeps the distance exactly.
+#[inline]
+pub fn apply_access_boost(distance: f32, count: u32, max_boost: f32) -> f32 {
+    let cap = max_boost.clamp(0.0, 0.10);
+    if cap <= 0.0 || count == 0 {
+        return distance;
+    }
+    let boost = cap * ((1.0 + count as f32).ln() / 6.0f32.ln()).min(1.0);
+    distance / (1.0 + boost)
+}
+
+/// Layer prior for ranking (2C, 2026-12-10).
+///
+/// Layer ids are the positions in `crate::LAYER_NAMES` (`src/lib.rs`):
+/// 0 identity, 1 long_term, 6 reflections, 11 session. Identity and
+/// long_term carry durable facts, reflections carry insights, session is
+/// only the current conversation — so the prior lifts the first three and
+/// pushes session down. Associative is also pushed down (2026-12-11,
+/// measured): its LINK atoms are derived pointers that quote the query
+/// verbatim, so at neutral weight they took 4 of 8 top slots on
+/// "mi az a Microscope Memory", including links to early test probes;
+/// at 0.85 they take 2, the probe links drop out, and the other six
+/// fixed probe queries rank identically. Every other layer is 1.0: the
+/// prior must not invent an opinion about layers it has no evidence
+/// for. An unknown id is also 1.0, never a penalty.
+pub fn layer_weight(layer_id: u8) -> f32 {
+    match crate::LAYER_NAMES
+        .get(layer_id as usize)
+        .copied()
+        .unwrap_or("?")
+    {
+        "identity" => 1.15,
+        "long_term" => 1.10,
+        "reflections" => 1.05,
+        "session" => 0.85,
+        "associative" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Apply the layer prior to a lower-is-better hybrid distance.
+///
+/// For a non-negative distance this is the plain `distance / weight`:
+/// identity 1.15 cuts ~13%, session 0.85 adds ~18%. The hybrid distance
+/// can go negative — the semantic term subtracts up to
+/// `semantic_rank_gain` from a near-zero lexical/spatial base — and plain
+/// division would invert the prior there (dividing -0.5 by 1.15 moves it
+/// toward zero, i.e. makes the identity hit rank *worse*, and dividing a
+/// negative session distance by 0.85 would make it rank *better*). So a
+/// negative distance is multiplied instead: -0.5 * 1.15 = -0.575, still
+/// better; -0.5 * 0.85 = -0.425, still worse. Both branches move the
+/// distance in the intended direction, and with one weight for every hit
+/// the transform is monotone, so a single-layer corpus ranks identically
+/// with the prior on or off.
+#[inline]
+pub fn apply_layer_weight(distance: f32, layer_id: u8) -> f32 {
+    let weight = layer_weight(layer_id);
+    if distance >= 0.0 {
+        distance / weight
+    } else {
+        distance * weight
+    }
+}
+
 fn normalize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut previous_was_space = true;
@@ -288,6 +365,91 @@ mod tests {
     #[test]
     fn boosts_preserve_existing_order() {
         assert!(apply_boost(0.2, 0.5) < apply_boost(0.4, 0.5));
+    }
+
+    #[test]
+    fn access_boost_is_zero_at_zero_count_and_capped_at_ten_percent() {
+        // 2B (2026-12-10): recall frequency must count, but never more
+        // than 10%. Count 0 is the identity; count >= 5 is the full cap.
+        assert_eq!(apply_access_boost(0.9, 0, 0.10), 0.9);
+        let five = apply_access_boost(0.9, 5, 0.10);
+        assert!(
+            (five - 0.9 / 1.10).abs() < 1e-6,
+            "count 5 must hit the cap: {five}"
+        );
+        let hundred = apply_access_boost(0.9, 100, 0.10);
+        assert!(
+            (hundred - five).abs() < 1e-6,
+            "count 100 must not exceed the cap: {hundred} vs {five}"
+        );
+        // One recall is a small nudge, not a rescue: ~3.9% at cap 0.10.
+        let one = apply_access_boost(0.9, 1, 0.10);
+        assert!(one < 0.9 && one > five, "count 1: {one}");
+        // A knob above 0.10 is clamped to 0.10, never more.
+        assert_eq!(
+            apply_access_boost(0.9, 5, 0.50),
+            five,
+            "max_boost above 0.10 must be clamped"
+        );
+        // The boost is monotone in count and preserves order.
+        assert!(apply_access_boost(0.2, 3, 0.10) < apply_access_boost(0.4, 3, 0.10));
+    }
+
+    #[test]
+    fn layer_weights_follow_layer_names_order() {
+        // LAYER_NAMES (src/lib.rs): 0 identity, 1 long_term, 6 reflections,
+        // 11 session. The test pins the mapping to the names, not the raw
+        // ids, so a reorder of the layer list fails loudly here instead of
+        // silently weighting the wrong layer.
+        assert_eq!(layer_weight(crate::layer_to_id("identity")), 1.15);
+        assert_eq!(layer_weight(crate::layer_to_id("long_term")), 1.10);
+        assert_eq!(layer_weight(crate::layer_to_id("reflections")), 1.05);
+        assert_eq!(layer_weight(crate::layer_to_id("session")), 0.85);
+        assert_eq!(layer_weight(crate::layer_to_id("associative")), 0.85);
+        for name in ["short_term", "emotional", "relational", "code"] {
+            assert_eq!(
+                layer_weight(crate::layer_to_id(name)),
+                1.0,
+                "{name} must stay neutral"
+            );
+        }
+        assert_eq!(layer_weight(255), 1.0, "unknown id must stay neutral");
+    }
+
+    #[test]
+    fn layer_weight_strengthens_identity_and_weakens_session() {
+        // Positive distance: the suggested formula, distance / weight.
+        assert!(
+            (apply_layer_weight(0.9, crate::layer_to_id("identity")) - 0.9 / 1.15).abs() < 1e-6
+        );
+        assert!((apply_layer_weight(0.9, crate::layer_to_id("session")) - 0.9 / 0.85).abs() < 1e-6);
+        // The order must move the intended way, not just the numbers.
+        let d = 0.9f32;
+        assert!(apply_layer_weight(d, crate::layer_to_id("identity")) < d);
+        assert!(apply_layer_weight(d, crate::layer_to_id("session")) > d);
+        assert_eq!(apply_layer_weight(d, crate::layer_to_id("code")), d);
+        // Negative distance: plain division would invert the prior, so the
+        // negative branch multiplies instead — identity still improves,
+        // session still worsens.
+        assert!(apply_layer_weight(-0.5, crate::layer_to_id("identity")) < -0.5);
+        assert!(apply_layer_weight(-0.5, crate::layer_to_id("session")) > -0.5);
+        assert_eq!(apply_layer_weight(0.0, crate::layer_to_id("identity")), 0.0);
+        // A uniform weight is monotone, so a single-layer corpus ranks
+        // identically with the prior on or off (the LongMemEval control):
+        // weighting the sorted order must give the sorted weighted order.
+        let ordered = [0.9f32, 0.5, -0.2, 0.1];
+        let mut by_original: Vec<f32> = ordered
+            .iter()
+            .map(|&x| apply_layer_weight(x, crate::layer_to_id("long_term")))
+            .collect();
+        by_original.sort_by(|a, b| a.total_cmp(b));
+        let mut original_sorted = ordered;
+        original_sorted.sort_by(|a, b| a.total_cmp(b));
+        let by_sorted: Vec<f32> = original_sorted
+            .iter()
+            .map(|&x| apply_layer_weight(x, crate::layer_to_id("long_term")))
+            .collect();
+        assert_eq!(by_original, by_sorted);
     }
 
     #[test]

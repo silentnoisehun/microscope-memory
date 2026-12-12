@@ -305,7 +305,6 @@ Az archetípusok a leggyakrabban előforduló aktivációs minták kristályosod
 | emotion_extraction.rs | 703 | Érzelem-kinyerés |
 | vagus.rs | 745 | Vagus ideg szimuláció |
 | meta_supervision.rs | 212 | Meta-felügyelet |
-| advanced_cognition.rs | 279 | Fejlett kogníció |
 | heuristic_decision.rs | 665 | Heurisztikus döntés |
 | impulse_control.rs | 142 | Impulzus-kontroll |
 | mental_sandbox.rs | 111 | Mentális homokozó |
@@ -492,7 +491,7 @@ gradient(x,y,z) = w₁ · relevance(block)
 | hebbian | `hebbian.rs` → `ActivationRecord.energy` | [0, 1] |
 | prediction | `predictive_cache.rs` → `CacheStats.hit_rate()` | [0, 1] |
 | emotion | `emotional_contagion.rs` → `EmotionalSnapshot.valence` | [-1, 1] → [0, 1] |
-| execution | `pipeline.rs` → outcome weight | [0, 1] |
+| execution | `cognitive_morphogenesis.rs` → `MorphogenInputs.execution_success` | [0, 1] |
 
 ### 6.3 Fázis-átmenetek
 
@@ -720,7 +719,6 @@ gradient = 1.0*0.0 + 1.0*0.0 + 1.0*0.24 + 1.0*1.0 + 1.0*1.0 + 1.0*0.5 + 1.0*1.0 
 | `evidence` | Evidence layer |
 | `serve [--port]` | HTTP szerver (3D Viewer) |
 | `mcp` | MCP szerver |
-| `mermaid` | Mermaid terminál |
 | `fingerprint` | Strukturális ujjlenyomatok |
 | `links <block_index>` | Strukturális linkek |
 | `query <mql>` | MQL lekérdezés |

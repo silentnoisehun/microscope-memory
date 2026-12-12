@@ -49,7 +49,8 @@ pub struct AuthState {
     /// If set, requests must carry this key via `x-api-key` or
     /// `Authorization: Bearer <key>`.
     pub api_key: Option<String>,
-    /// If set, only this origin is allowed (CORS + Origin header validation).
+    /// If set (and not `"*"`), only this origin is allowed (CORS + Origin
+    /// header validation). `"*"` means any origin.
     pub cors_origin: Option<String>,
 }
 
@@ -88,16 +89,19 @@ async fn auth_middleware(State(state): State<AuthState>, req: Request, next: Nex
     }
 
     // ── Origin validation (DNS-rebinding protection) ──
-    // When `cors_origin` is configured we reject any cross-origin request
-    // whose `Origin` does not match.  Non-browser clients that don't send
-    // `Origin` are always allowed (typical for MCP clients).
+    // When `cors_origin` is configured (and is not "*") we reject any
+    // cross-origin request whose `Origin` does not match.  Non-browser
+    // clients that don't send `Origin` are always allowed (typical for
+    // MCP clients).  "*" means any origin, so it skips this check.
     if let Some(ref allowed) = state.cors_origin {
-        if let Some(origin) = headers.get(ORIGIN) {
-            let origin_str = origin.to_str().unwrap_or("");
-            if origin_str != allowed.as_str() {
-                let mut resp = Response::new(Body::from("Origin not allowed\n"));
-                *resp.status_mut() = StatusCode::FORBIDDEN;
-                return resp;
+        if allowed != "*" {
+            if let Some(origin) = headers.get(ORIGIN) {
+                let origin_str = origin.to_str().unwrap_or("");
+                if origin_str != allowed.as_str() {
+                    let mut resp = Response::new(Body::from("Origin not allowed\n"));
+                    *resp.status_mut() = StatusCode::FORBIDDEN;
+                    return resp;
+                }
             }
         }
     }
@@ -323,6 +327,22 @@ impl MicroscopeService {
                 .map_err(|e| McpError::internal_error(e, None))?;
         }
 
+        // Spine-busz: a store jegyzése (MEM_STORES +1, ACTIVE_LAYER a
+        // ténylegesen írt réteg, MEM_DEPTH a szöveg auto-mélysége), majd
+        // tick + freeze. A busz hibája csak stderr-re megy.
+        if let Err(e) = crate::spine_bus::SpineBus::record_store(
+            &crate::spine_bus::SpineBus::bus_path(std::path::Path::new(
+                &self.config.paths.output_dir,
+            )),
+            &crate::spine_bus::StoreOutcome {
+                count: 1,
+                layer_id: Some(crate::layer_to_id(&layer) as u32),
+                depth: Some(crate::auto_depth(&text) as u32),
+            },
+        ) {
+            eprintln!("spine-bus: store record failed: {e}");
+        }
+
         Ok(format!(
             "Stored memory into '{}' layer (importance={})",
             layer, importance,
@@ -392,6 +412,59 @@ impl MicroscopeService {
             "results": results,
             "count": results.len(),
         });
+
+        // Spine-busz: a recall jegyzése (MEM_RECALLS +1, MEM_HITS /
+        // MEM_MISSES, CONFIDENCE / FOCUS / COHERENCE a találatok
+        // relevancia-pontszámából — ez a felület hasonlóságot mér,
+        // nem távolságot, ezért a pontszám [0, 1]-re vágva maga az
+        // erősség). A busz hibája csak stderr-re megy; a találati
+        // lista és a sorrend itt már kész.
+        {
+            let shown = result["results"].as_array().cloned().unwrap_or_default();
+            // A top-1 találat a MEM-sávhoz: az első mutatott találat
+            // (réteg-név → réteg-id visszakereséssel; append-log
+            // találatnál a blokk-index `1_000_000 + append_idx`).
+            let top = shown.first().and_then(|r| {
+                let depth = r.get("depth")?.as_u64()? as u32;
+                let score = r.get("score")?.as_f64()? as f32;
+                let idx = r.get("index")?.as_u64()? as u32;
+                let layer_name = r.get("layer")?.as_str().unwrap_or("?");
+                let layer_id = crate::LAYER_NAMES
+                    .iter()
+                    .position(|n| *n == layer_name)
+                    .unwrap_or(0) as u32;
+                let block_index = if r.get("source")?.as_str() == Some("append_log") {
+                    1_000_000 + idx
+                } else {
+                    idx
+                };
+                Some(crate::spine_bus::TopHit::new(
+                    block_index,
+                    layer_id,
+                    depth,
+                    score,
+                ))
+            });
+            let outcome = crate::spine_bus::RecallOutcome {
+                hits: shown.len() as u32,
+                strengths: shown
+                    .iter()
+                    .filter_map(|r| r.get("score")?.as_f64().map(|s| s as f32))
+                    .map(|s| s.clamp(0.0, 1.0))
+                    .collect(),
+                top,
+                total_blocks: reader.block_count as u32,
+                ..Default::default()
+            };
+            if let Err(e) = crate::spine_bus::SpineBus::record_recall(
+                &crate::spine_bus::SpineBus::bus_path(std::path::Path::new(
+                    &self.config.paths.output_dir,
+                )),
+                &outcome,
+            ) {
+                eprintln!("spine-bus: recall record failed: {e}");
+            }
+        }
 
         Ok(serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string()))
     }
@@ -759,21 +832,40 @@ pub async fn serve_http(
     );
 
     // CORS layer — expose the MCP-specific headers.
+    //
+    // tower-http panics at startup if `allow_credentials(true)` is
+    // combined with a wildcard origin or wildcard headers, which is
+    // exactly what the old code did unconditionally — so `mcp-http`
+    // never got past startup. The two cases need different shapes:
+    // - a concrete origin: exact origin + credentials + an explicit
+    //   header allow-list (no `Any` anywhere);
+    // - "*" / unset: wildcard origin, no credentials, wildcard headers.
     let cors = {
         let mut builder = CorsLayer::new()
             .allow_methods([Method::GET, Method::POST, Method::DELETE])
-            .allow_headers(Any)
             .expose_headers([
                 HeaderName::from_static("mcp-session-id"),
                 HeaderName::from_static("mcp-protocol-version"),
                 HeaderName::from_static("mcp-supported-protocol-versions"),
-            ])
-            .allow_credentials(true);
+            ]);
 
-        if let Some(ref origin) = auth_state.cors_origin {
-            builder = builder.allow_origin(origin.parse::<HeaderValue>()?);
-        } else {
-            builder = builder.allow_origin(Any);
+        match auth_state.cors_origin.as_deref() {
+            Some(origin) if origin != "*" => {
+                builder = builder
+                    .allow_origin(origin.parse::<HeaderValue>()?)
+                    .allow_credentials(true)
+                    .allow_headers([
+                        HeaderName::from_static("authorization"),
+                        HeaderName::from_static("content-type"),
+                        HeaderName::from_static("x-api-key"),
+                        HeaderName::from_static("mcp-session-id"),
+                        HeaderName::from_static("mcp-protocol-version"),
+                        HeaderName::from_static("accept"),
+                    ]);
+            }
+            _ => {
+                builder = builder.allow_origin(Any).allow_headers(Any);
+            }
         }
 
         builder
@@ -805,8 +897,12 @@ pub async fn serve_http(
         eprintln!("[mcp_http] No API key configured — allowing unauthenticated access");
     }
 
-    if let Some(ref origin) = auth_state.cors_origin {
-        eprintln!("[mcp_http] Origin validation: only '{}' allowed", origin);
+    match auth_state.cors_origin.as_deref() {
+        Some("*") => eprintln!("[mcp_http] Origin validation: any origin allowed ('*')"),
+        Some(origin) => {
+            eprintln!("[mcp_http] Origin validation: only '{}' allowed", origin)
+        }
+        None => {}
     }
 
     axum::serve(

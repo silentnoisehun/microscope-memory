@@ -5,7 +5,7 @@
 # 🧠 Microscope Memory
 
 **A living, self-organizing cognitive memory engine for AI agents.**  
-Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 77,268 lines of pure Rust (`src/**/*.rs`; 88,824 across the workspace).
+Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 88,915 lines of pure Rust (`src/**/*.rs`, 111 files, counted 2026-12-12).
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22983478.svg)](https://doi.org/10.5281/zenodo.22983478)
 [![Rust](https://img.shields.io/badge/Rust-1.91%2B-d74032?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
@@ -40,21 +40,71 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 
 ---
 
+## 🆕 December 2026 Update — Living Companion Memory, Measured Honestly
+
+Microscope is now used daily as the long-term memory of a companion agent, not only as a benchmark engine. The December 2026 work added a reverie (generative dream) layer that is structurally separated from facts, an inner-life daemon, a Spine state bus, a code graph, companion registration/heartbeat, enforcement gating, and retrieval tuning measured against other memory engines. Details and limits are below; nothing here is claimed beyond what was measured.
+
+### New capabilities since the v2.0.0 table above
+
+- **Reverie / generative dream, separated from facts** (`src/reverie.rs`, `tests/reverie_provenance.rs`): dream entries carry a provenance bit (`FLAG_REVERIE`) and are filtered out of factual recall, find, radial search, ranking, MCP spreading and auto-context. A dream can be listed and read as a dream; it is not returned as a fact.
+- **Inner life** (`src/inner_life.rs`): heart / self-reflection / thinking / self-improvement / self-question cycles, persistent mood (PAD), emotion wave, graceful shutdown, and an enforcement-gated identity bridge that can store a bounded self-reflection. Dream consolidation runs separately (nightly), so consolidation is measured rather than assumed.
+- **Spine state bus** (`src/spine_bus.rs`, `docs/SPINE_FORMATS.md`): a shared binary state capsule (tick, recall/store counters, Hebbian state, dream text) with Cryo freeze/thaw, wired into MCP/HTTP paths.
+- **Code graph** (`src/code_graph.rs`): callers/callees, module dependencies and cycle detection over the Rust codebase, exposed via CLI/MCP, in addition to code memory.
+- **Companions** (`src/companions.rs`, `docs/COMPANIONS.md`): file-based companion registration, heartbeat and direct messages, with stated limits (polling, max 8, no writer lock yet).
+- **WaveField / AwareGraph / genome signing / enforcement** (`src/wavefield.rs`, `src/aware_graph.rs`, `src/genome_sign.rs`, `src/enforcement.rs`): field channels with emergent rules, weighted voting skeleton, Ed25519 sign/verify, and a fail-closed enforcement gate on daily store paths. These are partial by design and labelled as such in the code; they are not claimed as finished subsystems.
+- **Agent loop** (`LOOP.md`, `AUTO_STORE.md`, `loop.sh`, `docs/MUSE_HOOKS.md`): recall at turn start, durable store at turn end, deterministic auto-store filtering, pre/post-tool hooks for Claude Code/Codex/Goose and a shell-level approximation for other agents.
+
+### Retrieval tuning, 2026-12-11 (measured, reversible)
+
+Three narrow, environment-switchable rules were added after a side-by-side probe (below) showed the same failures in every engine tested:
+
+- **Explicit-correction / update rule** (`MICROSCOPE_UPDATE_BOOST=0` disables): on a “now/currently” question, an explicit correction (“no longer X, instead Y”) moves the new fact up and the negated old fact down. The old fact is kept as history, not deleted.
+- **Temporal rule** (`MICROSCOPE_WHEN_BOOST=0` disables): on a “when” question, a year-bearing memory sharing at least two content words is promoted into the top 10.
+- **Open-identity rule** (`MICROSCOPE_IDENTITY_BOOST=0` disables): on an open identity question (“who is … and what matters to them”), up to two identity/reflection hits (importance-gated) are promoted to the front.
+
+Fusion defaults were re-measured, not assumed: cosine rerank is now **off** by default (`MICROSCOPE_COS_RERANK=0`, consistent with the earlier H5 result above) and `MICROSCOPE_RRF_K` defaults to **5** (was a hard-coded 20). On cached LongMemEval-S recall lists this moved NDCG@10 on the seed=456 development sample from **49.1 to 51.4** and on seed=789 from **62.2 to 63.0**, and widened the displayed distance ladder (top-5 roughly 0.700–0.852 instead of a compressed 0.914–0.933). These are development/cached-list measurements, not a new full 500-question run; the full-run table above remains the published full-set result. If daily answers worsen, rerank is the first switch to revisit.
+
+### Side-by-side probe, 2026-12-11 (small, synthetic, honest limits)
+
+The same 25 synthetic memories (a fictional person, including updates, emotions, an identity value, a temporal fact and two dream entries) and the same 10 questions were run locally, at zero cost and with no API keys, against the engines that could run in that environment. A hit meant the correct answer in the top 3; dream questions were correct only if the dream did not appear as a fact in the top 3. This is a small Hungarian-language probe, not a benchmark, and embedding models differed (Microscope: `all-MiniLM-L6-v2` via Candle; Mem0/LangMem store: `bge-small-en-v1.5` via fastembed).
+
+| System (as actually run) | Score | Stale top-1 | Fact vs dream |
+|---|---:|---:|---|
+| Mem0 2.2.1, local, `infer=False` (raw store + search) | 7/10 | 1 | dream returned as fact, top-1 |
+| LangMem/LangGraph store, no LLM (storage primitive only) | 7/10 | 1 | dream returned as fact, top-1 |
+| Memory OS (ClaudioDrews/memory-os), offline Fabric retriever only | 6/10 | 0 | dream returned as fact, top-1 |
+| Memory OS, offline local FTS5 layer only | 6/10 | 0 | dream missed by word-form accident, not separation |
+| Microscope, isolated copy, before tuning | 7/10 | 1 | dream not returned in factual search |
+| **Microscope, after the tuning above** | **10/10** | 0 on this probe | **dream not returned in factual search** |
+
+Caveat, stated plainly: the tuning was developed and measured on these same 10 questions, so the 10/10 is a fit to this probe, not an independent held-out result and not evidence of general superiority over the other systems. The other engines were not given the same tuning round. What the probe does support is narrower: the specific failure modes found (stale update, temporal miss, open-identity miss) were fixed by the rules above, and fact/dream separation held before and after.
+
+What was **not** measured, and is not claimed: Mem0 with LLM extraction (`infer=True`), the LangMem high-level manager, the full Memory OS (it needs Hermes Agent + Docker/Qdrant/Redis + an LLM/embedding API, none of which were available locally), and Graphiti/Zep, Letta, Cognee and GraphRAG (each needs an LLM and/or graph database and API keys; Graphiti was installed and stopped at missing credentials). Their real strengths may be exactly in the parts that could not run here. The probe shows one narrow thing: on identical synthetic data, with no LLM and no keys, Microscope was the only system tested that kept fact and dream structurally separate, and after measured tuning it answered all 10 probe questions.
+
+Known weaknesses from the same probe, kept visible: displayed distances were mathematically compressed before the RRF change; the temporal fact was originally missed; archetype crystallisation produced 0 archetypes on this small data (it needs time and many memories); recall is slower per question via CLI process start plus model load (roughly 140–268 ms/question in that environment) than in-process vector search, which is not an apples-to-apples comparison.
+
+### Tests
+
+`cargo test --lib`: **626 passed** in the 2026-12-11 run, plus **4 reverie-provenance tests** passed. Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes.
+
+
+---
+
 ## TL;DR — What Is This?
 
 Microscope Memory is a **cognitive memory engine** that models how a biological brain remembers, forgets, and learns. It runs a **12-layer memory architecture** (with 13 cognitive modules) across **9 hierarchical depths** (D0–D8) with **1.28 million blocks** — backed by pure binary storage (`mmap`, `SIMD`, zero JSON at the storage layer; JSON is only used on external HTTP/MCP wire APIs).
 
-Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rust binary (`~15.3 MB` with `--features embeddings`).
+Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rust binary (about 16 MB for the local Linux release build measured 2026-12-12; see Releases for platform builds).
 
 | Metric | Value |
 |---|---|
-| Lines of code (`src/**/*.rs`) | 77,268 (`88,824` workspace total) |
+| Lines of code (`src/**/*.rs`) | 88,915 (111 files, counted 2026-12-12) |
 | Memory blocks (demo corpus) | 1,285,288 |
 | Blocks (benchmark corpus) | 28,679 |
 | Depths / Layers | 9 (D0–D8) / 12 |
-| Binary size (`--features embeddings`, Win) | 15.3 MB |
+| Binary size | about 16 MB (local Linux release build, 2026-12-12; platform builds in Releases) |
 | WASM bundle | 151.6 KB |
-| Tests | 505 library unit tests (plus integration & hook suites) |
+| Tests | 626 library tests + 4 reverie-provenance tests (2026-12-11 run; plus integration & hook suites) |
 
 ### Block Distribution (demo corpus)
 
@@ -422,7 +472,7 @@ const results = mem.recall("quantum computing", 5);
 
 ### Unit Tests
 ```bash
-cargo test            # Library unit tests (505 lib) + integration & hook suites
+cargo test            # Library tests (626 lib in the 2026-12-11 run) + integration & hook suites
 cargo test --lib      # Library tests only
 cargo test --test integration
 ```
@@ -452,7 +502,6 @@ Microscope Memory is an open-source project exploring the intersection of **high
 
 ### Contact & Links
 - **ORCID**: [0009-0003-3986-6039](https://orcid.org/0009-0003-3986-6039)
-- **Email**: [materobi86@gmail.com](mailto:materobi86@gmail.com)
 - **Sponsor**: [github.com/sponsors/silentnoisehun](https://github.com/sponsors/silentnoisehun)
 
 ---

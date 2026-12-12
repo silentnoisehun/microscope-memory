@@ -50,9 +50,13 @@ semantic_weight = 0.0
 # Emotional bias warp strength (0.0 = disabled, 0.0-1.0 = warp toward emotional centroid)
 emotional_bias_weight = 0.0
 
+# 21D emotional-state warp strength (0.0 = disabled, 0.0-1.0). See config.toml.
+emotion_21d_weight = 0.3
+
 [memory_layers]
 # Configure which cognitive layers to include
 layers = [
+    "identity",
     "long_term",
     "short_term",
     "associative",
@@ -61,7 +65,9 @@ layers = [
     "reflections",
     "crypto_chain",
     "echo_cache",
-    "rust_state"
+    "rust_state",
+    "code",
+    "session"
 ]
 
 [performance]
@@ -84,8 +90,10 @@ compression = false
 cache_ttl_secs = 300
 
 [embedding]
-# Provider: "mock" (hash-based), "candle" (BERT), or "onnx" (ONNX Runtime)
-provider = "mock"
+# Provider: "candle" (BERT, default — embeddings stay on), "bge-small",
+# "python" (sentence-transformers), "none", or "mock"
+# (hash-based, tests only — never a default, never a silent fallback).
+provider = "candle"
 
 # Model name (for candle/onnx providers)
 model = "sentence-transformers/all-MiniLM-L6-v2"
@@ -109,7 +117,6 @@ port = 6060
 #   Authorization: Bearer <user_id>.<hmac>  — per-user identity; generate with
 #     `microscope-mem token <user_id>` — the verified user_id is bound to the
 #     caller, so a user can never read another user's scoped memories.
-api_key = ""
 
 # CORS origin
 cors_origin = "*"

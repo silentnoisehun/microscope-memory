@@ -287,6 +287,44 @@ impl ThoughtGraphState {
         boosts.into_iter().collect()
     }
 
+    /// Pre-ranking pattern confidence for a query hash: the strongest
+    /// crystallized pattern (frequency >= `PATTERN_MIN_FREQ`) whose
+    /// sequence ends with this query, given the current session trail —
+    /// the same match `pattern_boost` performs, but as a scalar in
+    /// [0, 1] for the attention signal instead of per-block boosts.
+    /// 0.0 when no crystallized pattern predicts this query. Pattern
+    /// strength starts at 1.0 and caps at 5.0, so it is clamped here.
+    pub fn pattern_confidence(&self, current_query_hash: u64) -> f32 {
+        let session_hashes: Vec<u64> = self
+            .nodes
+            .iter()
+            .filter(|n| n.session_id == self.current_session_id)
+            .map(|n| n.query_hash)
+            .collect();
+
+        let mut best = 0.0f32;
+        for pattern in &self.patterns {
+            if pattern.frequency < PATTERN_MIN_FREQ {
+                continue;
+            }
+            let seq = &pattern.sequence;
+            if seq.is_empty() || seq.len() < 2 {
+                continue;
+            }
+            let prefix_len = seq.len() - 1;
+            if session_hashes.len() < prefix_len {
+                continue;
+            }
+            let trail_start = session_hashes.len() - prefix_len;
+            if session_hashes[trail_start..] == seq[..prefix_len]
+                && seq[prefix_len] == current_query_hash
+            {
+                best = best.max(pattern.strength);
+            }
+        }
+        best.clamp(0.0, 1.0)
+    }
+
     /// Update pattern result blocks with the actual results from a recall.
     /// Called after record_recall when a pattern was matched.
     pub fn update_pattern_blocks(&mut self, query_hash: u64, result_blocks: &[u32]) {

@@ -15,6 +15,194 @@ use crate::hebbian::HebbianState;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::reader::MicroscopeReader;
 
+// ─── Block-level contagion ──────────────────────────
+//
+// The original module above is cross-instance: it shares one centroid /
+// valence per index with federated peers and warps the *query* point. It
+// never touches a single block's 21D vector, so a strongly emotional block
+// leaves its neighbours emotionally untouched.
+//
+// The functions below close that gap inside one index: a block's 21D
+// emotion vector leaks into the blocks it is connected to — its Hebbian
+// co-activation pairs — damped by link strength. One hop only, from a
+// snapshot of the pre-contagion vectors, so the spread cannot cascade
+// or compound across rebuilds: `build_emotions_from_log` re-derives the
+// base vectors from the emotion log every time, and contagion is
+// re-applied on top of that.
+
+/// Base rate: how much of a source block's vector one fully-linked
+/// neighbour (link strength 1.0) receives. Effective rate is
+/// `BASE_RATE * link_strength`, so a weak link moves almost nothing.
+pub const BLOCK_CONTAGION_BASE_RATE: f32 = 0.25;
+
+/// A block only infects others when its 21D vector is at least this
+/// intense (L2 norm). Below it the block is effectively neutral.
+pub const BLOCK_CONTAGION_MIN_INTENSITY: f32 = 0.30;
+
+/// L2 norm of a 21D emotion vector: the block's emotional intensity.
+pub fn emotion_intensity(v: &[f32; 21]) -> f32 {
+    v.iter().map(|x| x * x).sum::<f32>().sqrt()
+}
+
+/// Hebbian pair count → link strength in (0, 1): saturating, so one
+/// co-activation already links (0.2) but repeated co-activation matters
+/// more; 4 co-activations give 0.5, 36 give 0.9.
+pub fn link_strength_from_count(count: u32) -> f32 {
+    let c = count as f32;
+    if c <= 0.0 {
+        0.0
+    } else {
+        (c / (c + 4.0)).clamp(0.0, 1.0)
+    }
+}
+
+/// Pure spread step: move `target` toward `source` by
+/// `BASE_RATE * link_strength` of the source vector, per dimension,
+/// clamped to the [-1, 1] emotion range. NaN / infinite inputs are
+/// treated as neutral so a corrupt vector cannot poison a neighbour.
+pub fn propagate_emotion(source: &[f32; 21], target: &[f32; 21], link_strength: f32) -> [f32; 21] {
+    let rate = (BLOCK_CONTAGION_BASE_RATE * link_strength).clamp(0.0, 1.0);
+    if rate <= 0.0 {
+        return *target;
+    }
+    let mut out = [0.0f32; 21];
+    for i in 0..21 {
+        let s = if source[i].is_finite() {
+            source[i]
+        } else {
+            0.0
+        };
+        let t = if target[i].is_finite() {
+            target[i]
+        } else {
+            0.0
+        };
+        out[i] = (t + s * rate).clamp(-1.0, 1.0);
+    }
+    out
+}
+
+/// All blocks linked to `source_idx`, with their link strength (0, 1].
+/// Only one channel counts: Hebbian co-activation pairs — blocks that
+/// actually fired together. The other two candidate channels were
+/// measured and rejected, because in this codebase they are not linkage
+/// signals at all:
+///
+/// * Structural links (`links.bin`): `fingerprint_similarity` is a
+///   byte-histogram cosine, which sits at 0.98–1.0 for any two short
+///   English texts. Measured on a 306-block test index, one joyful block
+///   linked to 8 blocks at similarity 0.978–1.0, including a completely
+///   unrelated control block — which then caught the same joy (0.247)
+///   as the truly co-activated block (0.248).
+/// * Spatial neighbours: with the default `semantic_weight = 0.0` the
+///   coordinates are pure content hashes, i.e. uniform random, so
+///   "nearby" means nothing; and a 0.15 radius ball covers ~90% of one
+///   layer's 0.25-sized coordinate cube, so it infected 95 of 306 blocks
+///   from a single source. Spatial spread is left out until coordinates
+///   carry real semantic geometry.
+///
+/// So: one hop, Hebbian pairs only, strongest first. If a future link
+/// signal proves discriminating, add it here as a new channel — with a
+/// measurement, not on assumption.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn contagion_targets(source_idx: usize, hebb: &HebbianState) -> Vec<(usize, f32)> {
+    use std::collections::HashMap;
+    let mut best: HashMap<usize, f32> = HashMap::new();
+    for pair in hebb.coactivations.values() {
+        let other = if pair.block_a as usize == source_idx {
+            pair.block_b as usize
+        } else if pair.block_b as usize == source_idx {
+            pair.block_a as usize
+        } else {
+            continue;
+        };
+        if other == source_idx {
+            continue;
+        }
+        let strength = link_strength_from_count(pair.count);
+        if strength <= 0.0 || !strength.is_finite() {
+            continue;
+        }
+        let e = best.entry(other).or_insert(0.0);
+        if strength > *e {
+            *e = strength;
+        }
+    }
+    let mut out: Vec<(usize, f32)> = best.into_iter().collect();
+    out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+/// Spread every sufficiently intense block's emotion into its linked
+/// neighbours, in place. Sources are read from a snapshot taken before any
+/// update, so the spread is exactly one hop and independent of block
+/// order; a target that is itself a source still receives from others.
+/// Returns the updated (index, vector) pairs, sorted by block index —
+/// empty when nothing is intense enough to spread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn apply_block_contagion(
+    emotions: &mut [[f32; 21]],
+    hebb: &HebbianState,
+) -> Vec<(usize, [f32; 21])> {
+    let snapshot = emotions.to_owned();
+    let sources: Vec<usize> = (0..snapshot.len())
+        .filter(|&i| emotion_intensity(&snapshot[i]) >= BLOCK_CONTAGION_MIN_INTENSITY)
+        .collect();
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let mut touched: Vec<usize> = Vec::new();
+    for &src in &sources {
+        if src >= emotions.len() {
+            continue;
+        }
+        for (target, strength) in contagion_targets(src, hebb) {
+            if target >= emotions.len() {
+                continue;
+            }
+            emotions[target] = propagate_emotion(&snapshot[src], &emotions[target], strength);
+            if !touched.contains(&target) {
+                touched.push(target);
+            }
+        }
+    }
+    touched.sort_unstable();
+    touched.into_iter().map(|i| (i, emotions[i])).collect()
+}
+
+/// File-level entry point used by the rebuild: read `emotions.bin`,
+/// spread block-level contagion, write back only the touched blocks
+/// (one read-modify-write via `write_emotions_batch`). Returns the
+/// number of blocks whose vector moved. A missing file is a no-op (0).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn apply_block_contagion_from_file(
+    emotions_path: &Path,
+    hebb: &HebbianState,
+) -> Result<usize, String> {
+    if !emotions_path.exists() {
+        return Ok(0);
+    }
+    let data = fs::read(emotions_path).map_err(|e| format!("read emotions.bin: {e}"))?;
+    let entry_size = 21 * 4;
+    let count = data.len() / entry_size;
+    let mut emotions = vec![[0.0f32; 21]; count];
+    for (idx, emo) in emotions.iter_mut().enumerate() {
+        let off = idx * entry_size;
+        for (i, e) in emo.iter_mut().enumerate() {
+            *e = f32::from_le_bytes(
+                data[off + i * 4..off + i * 4 + 4]
+                    .try_into()
+                    .unwrap_or([0u8; 4]),
+            );
+        }
+    }
+    let updates = apply_block_contagion(&mut emotions, hebb);
+    if !updates.is_empty() {
+        crate::reader::write_emotions_batch(emotions_path, &updates)?;
+    }
+    Ok(updates.len())
+}
+
 // ─── Constants ──────────────────────────────────────
 
 /// Wire format magic for snapshot exchange.
@@ -645,6 +833,71 @@ mod tests {
         // Old snapshot should be ignored
         let centroid = state.blended_centroid(0.5);
         assert!(centroid.is_none());
+    }
+
+    #[test]
+    fn test_block_propagate_moves_target_toward_source() {
+        // joy=1.0 source, neutral target, full-strength link:
+        // target receives BASE_RATE (0.25) of the source vector.
+        let mut source = [0.0f32; 21];
+        source[0] = 1.0; // joy
+        let target = [0.0f32; 21];
+        let out = propagate_emotion(&source, &target, 1.0);
+        assert!((out[0] - BLOCK_CONTAGION_BASE_RATE).abs() < 1e-6);
+        assert!(out[1..].iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn test_block_propagate_damped_by_link_strength() {
+        let mut source = [0.0f32; 21];
+        source[0] = 1.0;
+        let target = [0.0f32; 21];
+        // Weak link (0.2): only BASE_RATE * 0.2 = 0.05 leaks through.
+        let out = propagate_emotion(&source, &target, 0.2);
+        assert!((out[0] - 0.05).abs() < 1e-6);
+        // Zero link: nothing moves.
+        let out0 = propagate_emotion(&source, &target, 0.0);
+        assert!(out0.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn test_block_propagate_clamps_and_sanitizes() {
+        let mut source = [0.0f32; 21];
+        source[0] = 1.0;
+        let mut target = [0.0f32; 21];
+        target[0] = 0.9;
+        // 0.9 + 0.25 = 1.15 -> clamped to 1.0, never beyond the range.
+        let out = propagate_emotion(&source, &target, 1.0);
+        assert!((out[0] - 1.0).abs() < 1e-6);
+        // NaN source cannot poison the target.
+        let mut nan_source = [0.0f32; 21];
+        nan_source[1] = f32::NAN;
+        let out2 = propagate_emotion(&nan_source, &target, 1.0);
+        assert!(out2[1].is_finite() && out2[1] == 0.0);
+    }
+
+    #[test]
+    fn test_link_strength_from_count_saturates() {
+        assert_eq!(link_strength_from_count(0), 0.0);
+        assert!((link_strength_from_count(1) - 0.2).abs() < 1e-6);
+        assert!((link_strength_from_count(4) - 0.5).abs() < 1e-6);
+        assert!(link_strength_from_count(1000) > 0.99);
+        assert!(link_strength_from_count(1000) <= 1.0);
+    }
+
+    #[test]
+    fn test_emotion_intensity() {
+        assert_eq!(emotion_intensity(&[0.0f32; 21]), 0.0);
+        let mut v = [0.0f32; 21];
+        v[0] = 0.3;
+        v[1] = 0.4;
+        assert!((emotion_intensity(&v) - 0.5).abs() < 1e-6);
+        // Below-threshold vectors never infect: the gate lives in
+        // apply_block_contagion, intensity is the measure it uses.
+        assert!(emotion_intensity(&v) >= BLOCK_CONTAGION_MIN_INTENSITY);
+        let mut weak = [0.0f32; 21];
+        weak[0] = 0.1;
+        assert!(emotion_intensity(&weak) < BLOCK_CONTAGION_MIN_INTENSITY);
     }
 
     #[test]

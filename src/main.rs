@@ -1779,7 +1779,23 @@ async fn async_main() {
                     .nth(1)
                     .or_else(|| folder_url.split("id=").nth(1))
                     .unwrap_or(folder_url);
-                let list_url = format!("https://www.googleapis.com/drive/v3/files?q='{}'+in+parents&key=AIzaSyD7S7z-6JBPJTqHQO1SfTZ5mTqRJIqO5vY", folder_id);
+                // API key comes from the environment, never from source.
+                // Set MICROSCOPE_GOOGLE_API_KEY (or GOOGLE_API_KEY) to use
+                // Google Drive folder listing.
+                let google_api_key = std::env::var("MICROSCOPE_GOOGLE_API_KEY")
+                    .or_else(|_| std::env::var("GOOGLE_API_KEY"))
+                    .unwrap_or_default();
+                if google_api_key.is_empty() {
+                    eprintln!(
+                        "{} Google Drive folder listing needs MICROSCOPE_GOOGLE_API_KEY (or GOOGLE_API_KEY) set in the environment; no key is built in.",
+                        "ERROR".red()
+                    );
+                    return;
+                }
+                let list_url = format!(
+                    "https://www.googleapis.com/drive/v3/files?q='{}'+in+parents&key={}",
+                    folder_id, google_api_key
+                );
 
                 println!("  Scanning folder for JSON files...");
                 match reqwest::blocking::get(&list_url) {

@@ -266,18 +266,16 @@ impl ChatGPTImporter {
                 msg.text
             );
 
-            let cmd = format!(
-                "{} store -l {} -i {} \"{}\"",
-                microscope_binary,
-                layer,
-                importance,
-                store_text.replace('\"', "\\\"")
-            );
-
-            // Futtatás (egyszerű: syscall)
-            if std::process::Command::new("sh")
-                .arg("-c")
-                .arg(&cmd)
+            // Argument-list invocation, no shell: imported text is passed
+            // as a single argv entry, so quotes, $, backticks or ; in a
+            // conversation cannot become shell syntax.
+            if std::process::Command::new(microscope_binary)
+                .arg("store")
+                .arg("-l")
+                .arg(layer)
+                .arg("-i")
+                .arg(importance.to_string())
+                .arg(&store_text)
                 .output()
                 .is_err()
             {

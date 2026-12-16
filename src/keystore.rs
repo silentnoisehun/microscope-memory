@@ -1,9 +1,10 @@
 //! Binary key store — `keys.bin`
 //!
-//! Zero-JSON, pure bincode. ORA védi a kulcsokat.
+//! Zero-JSON, pure bincode. Ez NEM titkosítás és nem védi a kulcsokat.
 //! Formátum: MKEY magic + version + KeyEntry[].
 //!
-//! Nem titkosítva — ORA maga a védelem (bináris formátum, fájlrendszer szintű hozzáférés).
+//! Nem titkosítva — a bináris formátum nem védelem; aki a fájlt olvassa, a kulcsokat is olvassa.
+//! Fájlrendszer-szintű jogosultsággal védd, mint egy plaintext kulcsfájlt.
 
 use serde::{Deserialize, Serialize};
 use std::fs;

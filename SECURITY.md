@@ -22,12 +22,22 @@ phone home.
 
 ## Codebase Hygiene
 
-- **No `unsafe` outside `consciousness_seqlock.rs`** — the seqlock needs raw
-  pointer access to swap atomics; the rest of the codebase is safe Rust.
+- **`unsafe` surface is inventoried, not absent** — see `UNSAFE.md` for the
+  full inventory: 66 `unsafe` blocks in 12 files, 26 with an adjacent safety
+  note and 40 without one. Nothing in that inventory has been run under Miri
+  or a sanitizer, and the Windows-only paths have not been exercised on a
+  live system. Do not read this codebase as safe Rust outside one file.
 - **Merkle + CRC16 verification** on every block at load time; see
   `microscope-mem verify` and `microscope-mem verify-merkle`.
 - **Atomic append log** (`append.bin`) — repairs on crash via
   `microscope-mem doctor --fix`.
+- **Key stores are NOT encrypted** — `keys.bin` (`src/keystore.rs`) and
+  `zen_keys.bin` (`src/zen_keystore.rs`) are plain bincode. The binary format
+  is not encryption: anyone who can read the file can read the API keys in
+  it. Protect them with filesystem permissions, and treat a copied key-store
+  file as copied credentials. No credential is built into the source;
+  optional Google Drive folder listing reads its API key from the
+  `MICROSCOPE_GOOGLE_API_KEY` (or `GOOGLE_API_KEY`) environment variable.
 - **No third-party network calls** during build, recall, or dream — all I/O is
   local file or mmap.
 

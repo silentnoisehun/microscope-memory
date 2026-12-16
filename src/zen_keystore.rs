@@ -3,7 +3,9 @@
 //! Zero-JSON, pure bincode. ORA kulcsai binárisan.
 //! Formátum: ZKEY magic + version + Provider[] + Model[].
 //!
-//! Váltja ki a zen_keys.json-t — gyorsabb, kisebb, biztonságosabb.
+//! Váltja ki a zen_keys.json-t — gyorsabb és kisebb, de NEM titkosított:
+//! a bináris bincode formátum nem védelem, aki a fájlt olvassa, a kulcsokat is olvassa.
+//! Fájlrendszer-szintű jogosultsággal védd, mint egy plaintext kulcsfájlt.
 
 use serde::{Deserialize, Serialize};
 use std::fs;

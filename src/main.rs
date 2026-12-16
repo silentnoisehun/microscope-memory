@@ -556,42 +556,40 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
     let pred_cache: &mut microscope_memory::predictive_cache::PredictiveCache = &mut ctx.pred_cache;
     let qh_tg = microscope_memory::hebbian::query_hash(query);
 
-    // Check predictive cache — instant boost from pre-fetched blocks (scaled by attention)
-    if let Some((cached_blocks, confidence)) = pred_cache.check(qh_tg) {
+    // Predictive-cache + ThoughtGraph pattern boosts. Both derive from
+    // the same crystallized pattern (a prediction's blocks are copied
+    // from the pattern's result_blocks), so a block in both sets gets
+    // the larger boost once, not both — see
+    // relevance::apply_predict_pattern_boosts.
+    let predict = pred_cache.check(qh_tg).map(|(cached_blocks, confidence)| {
         let boost =
             confidence * microscope_memory::thought_graph::PATTERN_BOOST_WEIGHT * attn.weight(6);
-        let cached_set: std::collections::HashSet<u32> = cached_blocks.iter().copied().collect();
-        for (dist, idx, is_main) in &mut all_results {
-            if *is_main && cached_set.contains(&(*idx as u32)) {
-                *dist = microscope_memory::relevance::apply_boost(*dist, boost);
-            }
-        }
         println!(
             "  {} {} blocks pre-fetched (confidence={:.0}%)",
             "PREDICT:".green(),
             cached_blocks.len(),
             confidence * 100.0
         );
-    }
-
-    // Pattern boost from ThoughtGraph
+        (
+            cached_blocks.iter().copied().collect::<std::collections::HashSet<u32>>(),
+            boost,
+        )
+    });
     let pattern_boosts: std::collections::HashMap<u32, f32> =
         thought_graph.pattern_boost(qh_tg).into_iter().collect();
     if !pattern_boosts.is_empty() {
-        let tg_scale = attn.weight(5); // ThoughtGraph attention weight
-        for (dist, idx, is_main) in &mut all_results {
-            if *is_main {
-                if let Some(&boost) = pattern_boosts.get(&(*idx as u32)) {
-                    *dist = microscope_memory::relevance::apply_boost(*dist, boost * tg_scale);
-                }
-            }
-        }
         println!(
             "  {} {} blocks boosted by thought patterns",
             "PATTERN:".yellow(),
             pattern_boosts.len()
         );
     }
+    microscope_memory::relevance::apply_predict_pattern_boosts(
+        &mut all_results,
+        predict.as_ref().map(|(set, boost)| (set, *boost)),
+        &pattern_boosts,
+        attn.weight(5), // ThoughtGraph attention weight
+    );
 
     trace_phase(
         "predictive + pattern boost",

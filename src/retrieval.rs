@@ -294,19 +294,265 @@ pub fn canonical_result_text(text: &str) -> String {
 }
 
 /// Remove repeated statements while preserving the best-ranked occurrence.
-///
-/// Exact duplicates collapse everywhere. In the head of the list (where
-/// result slots are spent) containment duplicates collapse too: a depth-4
-/// block is one sentence of its depth-3 parent, so returning both spends
-/// two slots on one statement — live diagnosis 2026-12-12: the dedicated
-/// Anna atom and its truncated first-sentence projection took #1 and
-/// #2 of the same top-8. The longer text wins (it contains everything
-/// the shorter says) but keeps the best-ranked slot's distance. The
-/// shorter text must be at least 40 canonical characters, so a short
-/// generic sentence shared by unrelated memories never collapses them.
 pub fn deduplicate_ranked_hits(hits: Vec<RankedHit>) -> Vec<RankedHit> {
+    let mut hits = hits;
+    hits.sort_by(|a, b| {
+        a.distance
+            .total_cmp(&b.distance)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut seen = HashSet::new();
+    hits.into_iter()
+        .filter(|hit| seen.insert(canonical_result_text(&hit.text)))
+        .collect()
+}
+
+/// True for a LINK atom whose endpoint is itself a LINK atom
+/// (`LINK: [LINK: [...] <-> [...] via '...'`): a derived pointer to a
+/// derived pointer. It carries no fact beyond truncated endpoint
+/// snippets and the quoted query that created it, so it must not
+/// compete with memories for result slots. Live diagnosis
+/// 2026-12-13: after containment collapse freed top-8 slots on
+/// "mi az a Microscope Memory", two nested LINKs referencing an early
+/// test probe took #7/#8. They are also the feedback path by which
+/// associative contamination grows: a LINK ranked in a recall can be
+/// linked again by the next one.
+pub fn is_nested_link_text(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with("LINK:") && text["LINK:".len()..].contains("[LINK:")
+}
+
+/// True for a LINK atom whose two endpoint snippets are identical
+/// (`LINK: [A] <-> [A] via '...'`): a self-loop. It associates a
+/// memory with itself, so beyond echoing the quoted query it carries
+/// no association at all. Live diagnosis 2026-12-13: such a self-loop
+/// took #4 of the top-8 on "mi az a Microscope Memory", ahead of real
+/// reflections, purely because the quoted query matches the question.
+/// Endpoints are truncated snippets, so two distinct memories sharing
+/// a snippet prefix also count — the displayed link still cannot tell
+/// them apart, which is exactly why it must not take a result slot.
+/// The two endpoint snippets of a LINK atom, trimmed, or `None` when
+/// the text is not LINK-shaped at its start (a memory merely quoting
+/// the shape is not a LINK).
+pub fn link_endpoints(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim_start().strip_prefix("LINK: [")?;
+    let (left, right) = rest.split_once("] <-> [")?;
+    let (right, _via) = right.rsplit_once("] via ")?;
+    Some((left.trim(), right.trim()))
+}
+
+pub fn is_self_link_text(text: &str) -> bool {
+    match link_endpoints(text) {
+        Some((left, right)) => !left.is_empty() && left == right,
+        None => false,
+    }
+}
+
+/// True for a LINK atom with a structural summary as an endpoint
+/// (`LINK: [[session] 0 elem. ] <-> [[associative] 0 elem. ] via ...`):
+/// the association points at a layer summary or an empty-layer
+/// placeholder, not at a memory, so beyond echoing the quoted query
+/// it carries no association a reader can use. Live diagnosis
+/// 2026-12-14: five such placeholder-to-placeholder LINKs from the
+/// early test probes sat in the Microscope query's top-60, the next
+/// in line for any slot a future dedup frees. A plain LINK between
+/// two memories is untouched, and so is a memory that merely
+/// mentions a summary chunk.
+pub fn is_summary_link_text(text: &str) -> bool {
+    match link_endpoints(text) {
+        Some((left, right)) => is_summary_chunk(left) || is_summary_chunk(right),
+        None => false,
+    }
+}
+
+/// True for a sentence projection (D4) of a LINK atom that kept only
+/// part of the LINK syntax: either the tail (`] via '...'` or
+/// `] <-> [...]`) or the head truncated at a sentence boundary
+/// inside an endpoint (`LINK: [A] <-> [B első mondata.` with no
+/// `] via ...`). The parent LINK may already be demoted as
+/// degenerate, but its D4 child is not a parseable LINK, so the LINK
+/// checks miss it and the quoted query alone ranks it. Live
+/// diagnosis 2026-12-14: such a tail of a placeholder LINK sat at
+/// #33 of the Microscope query's top-60, behind no memory at all —
+/// it is punctuation and the creating query, not a statement. Live
+/// diagnosis 2026-12-15: such a head duplicated its plain parent
+/// LINK in the same top-60 (#15 and #38), because containment
+/// collapse rightly excludes structural texts. A complete LINK
+/// (parseable endpoints) is untouched, and so is a memory starting
+/// with a bracketed label (`[Napi hírek ...]`) or merely mentioning
+/// the shape.
+pub fn is_link_fragment_text(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with("] via '")
+        || text.starts_with("] <-> [")
+        || text.starts_with("<-> [")
+        || (text.starts_with("LINK: [") && link_endpoints(text).is_none())
+        // D4 tail keeping only the end of the second endpoint plus the
+        // via clause (`Ezt sosem ] via 'mit kell...'`): live diagnosis
+        // 2026-12-15, #4 of the core probe after plain LINKs were
+        // demoted. A memory merely mentioning the shape does not end
+        // with the quoted creating query.
+        || (!text.starts_with("LINK:")
+            && text.contains("] via '")
+            && text.trim_end().ends_with('\''))
+}
+
+/// True for hierarchy depths that are structural projections rather
+/// than memories: D0-D2 are summary nodes (identity, layers,
+/// clusters) and D5+ are sub-sentence fragments (tokens, syllables,
+/// chars, bytes — see build.rs). Only D3 (the stored item) and D4
+/// (one of its sentences) can answer a question; a D5 token hit is a
+/// single word of a sentence, ranked only because the word itself
+/// matches the query. Live diagnosis 2026-12-14: D5 token fragments
+/// sat in the top-60 of three of the five fixed questions.
+pub fn is_structural_depth(depth: u8) -> bool {
+    depth < 3 || depth >= 5
+}
+
+/// Structural demotion for degenerate LINK hits (nested,
+/// self-referential, pointing at a summary node, or a punctuation-led
+/// LINK-syntax fragment), mirroring the
+/// structural-depth penalty: they stay in the list (reachable at
+/// large k), behind every real memory. A plain LINK between two
+/// different memories is untouched, and so is a memory that merely
+/// mentions a LINK.
+pub fn demote_degenerate_link_hits(hits: &mut [RankedHit]) {
+    for hit in hits.iter_mut() {
+        if is_nested_link_text(&hit.text)
+            || is_self_link_text(&hit.text)
+            || is_summary_link_text(&hit.text)
+            || is_link_fragment_text(&hit.text)
+        {
+            hit.distance += 10.0;
+        }
+    }
+}
+
+/// Structural demotion for every parseable LINK atom. A LINK is a
+/// pointer between two memories, not a memory: its text is two
+/// truncated endpoint snippets plus the quoted query that created
+/// it, so it ranks by echoing the question, and a LINK ranked in a
+/// recall can be linked again by the next one — the feedback path
+/// by which associative contamination grows. Live diagnosis
+/// 2026-12-15: on the core probe ("mit kell sosem elfelejtenem
+/// Róbertről") three plain LINKs took #5/#6/#8, each carrying an
+/// early synthetic probe sentence ("Baking sourdough bread takes
+/// patience an") as one endpoint and a core memory as the other;
+/// neither the degenerate nor the redundant rule caught them,
+/// because the probe endpoint is never shown ahead of the LINK.
+/// The endpoint memories themselves stay rankable on their own
+/// text; the LINK stays in the list, reachable at large k, behind
+/// every real memory. A memory merely quoting the LINK shape is
+/// untouched (it does not parse as a LINK at its start).
+pub fn demote_link_hits(hits: &mut [RankedHit]) {
+    for hit in hits.iter_mut() {
+        if link_endpoints(&hit.text).is_some() {
+            hit.distance += 10.0;
+        }
+    }
+}
+
+/// Structural demotion for a plain LINK whose two endpoint memories
+/// are already ranked ahead of it in the same result list. The LINK
+/// then only repeats truncated snippets of two hits the reader
+/// already has, plus the quoted query that created it — the slot
+/// carries no memory the list does not already show. Live diagnosis
+/// 2026-12-13: on "mi az a Microscope Memory" such a LINK took #3,
+/// its endpoints being the #1 and #2 hits verbatim. A LINK pointing
+/// at a memory not already ahead of it stays: it is then a pointer
+/// to something the list has not shown. Endpoint snippets are
+/// truncated prefixes, so coverage is a canonical prefix match, and
+/// a snippet under 20 canonical characters is too generic to count
+/// as coverage. `hits` must be sorted by distance ascending; LINK
+/// hits never enter the pool of earlier memories, so a LINK cannot
+/// make a later LINK redundant.
+pub fn demote_redundant_link_hits(hits: &mut [RankedHit]) {
+    let mut earlier: Vec<String> = Vec::new();
+    for hit in hits.iter_mut() {
+        match link_endpoints(&hit.text) {
+            Some((left, right)) => {
+                let covered = |endpoint: &str| {
+                    let endpoint = canonical_result_text(endpoint);
+                    endpoint.chars().count() >= 20
+                        && earlier.iter().any(|text| text.starts_with(&endpoint))
+                };
+                if covered(left) && covered(right) {
+                    hit.distance += 10.0;
+                }
+            }
+            None => earlier.push(canonical_result_text(&hit.text)),
+        }
+    }
+}
+
+/// Collapse containment duplicates in the head of a ranked list: a
+/// depth-4 block is one sentence of its depth-3 parent, so returning
+/// both spends two result slots on one statement (live diagnosis
+/// 2026-12-12: a dedicated identity atom and its truncated
+/// first-sentence projection took #1 and #2 of the same top-8). The
+/// longer text wins (it contains everything the shorter says) but
+/// keeps the best-ranked slot's distance. The shorter text must be at
+/// least 40 canonical characters, or a complete short sentence of at
+/// least four words, so a short generic fragment shared by unrelated
+/// memories never collapses them. Live diagnosis 2026-12-13: a
+/// five-word identity sentence and the longer memory containing it
+/// verbatim took two top-8 slots because the sentence fell under the
+/// 40-character floor; the longer text already says everything the
+/// sentence says, so the second slot carried no information. The
+/// containment check ignores the shorter text's final sentence
+/// punctuation (live diagnosis 2026-12-14: the same fear sentence
+/// ended with a full stop in one reflection cycle and continued
+/// after a comma in another, so verbatim containment missed it),
+/// but the match must end at a word boundary, so a shared word
+/// stem never collapses two different statements.
+///
+/// This runs after fusion and promotion, on the final ranking only:
+/// collapsing before fusion shifted every RRF rank and let an
+/// unrelated reflection take the top slot on a factual question
+/// (measured 2026-12-12), while slot-level collapse only frees the
+/// duplicated slot for the next hit.
+///
+/// Collapse is bounded to the first 1000 kept hits so the pairwise
+/// containment check stays finite on large corpora. The bound used
+/// to be 100, but distances compress into a narrow band, so the
+/// head filled long before the visible top-k was decided, and
+/// caller-side boosts re-sorting after this collapse could lift a
+/// parent into the top-k while its contained sentence, never
+/// compared, landed beside it (live diagnosis 2026-12-14: a
+/// reflection and its first sentence took #8 and #11 of the same
+/// top-60; the whole live candidate list is under 1000 hits).
+/// Structural texts (summary chunks, LINKs, LINK fragments) never
+/// take part: a summary contains its atoms verbatim, so without
+/// the guard it would replace a contained memory and inherit its
+/// slot distance, undoing the structural demotion (measured
+/// 2026-12-14: ten D1/D2 summaries entered the top-60 that way).
+pub fn collapse_contained_hits(hits: Vec<RankedHit>) -> Vec<RankedHit> {
     fn contains_statement(longer: &str, shorter: &str) -> bool {
-        shorter.chars().count() >= 40 && longer.len() > shorter.len() && longer.contains(shorter)
+        if longer.len() <= shorter.len() {
+            return false;
+        }
+        // Capped count: only the 40/20 thresholds matter, and this
+        // runs pairwise over the kept head.
+        let chars = shorter.chars().take(40).count();
+        let complete_short_sentence = chars < 40
+            && chars >= 20
+            && shorter.split_whitespace().count() >= 4
+            && shorter.ends_with(['.', '!', '?']);
+        if !(chars >= 40 || complete_short_sentence) {
+            return false;
+        }
+        // Ignore final sentence punctuation: "...látszik." is covered
+        // by "...látszik, és ...". The character after the match must
+        // not be alphanumeric, so a shared stem ("fut" in "futás")
+        // does not count as containment.
+        let core = shorter.trim_end_matches(['.', '!', '?']);
+        !core.is_empty()
+            && longer.match_indices(core).any(|(pos, _)| {
+                longer[pos + core.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|next| !next.is_alphanumeric())
+            })
     }
 
     let mut hits = hits;
@@ -322,23 +568,41 @@ pub fn deduplicate_ranked_hits(hits: Vec<RankedHit>) -> Vec<RankedHit> {
         if kept_canonical.contains(&canonical) {
             continue;
         }
-        if kept.len() < 100 {
-            // Already covered by a longer kept statement: drop.
-            if kept_canonical
-                .iter()
-                .any(|kept_text| contains_statement(kept_text, &canonical))
+        // Structural texts are pointers/summaries, not statements:
+        // they neither cover a memory nor get covered by one here,
+        // so collapse can never hand them a memory's slot.
+        fn is_structural_text(text: &str) -> bool {
+            is_summary_chunk(text)
+                || link_endpoints(text).is_some()
+                || is_link_fragment_text(text)
+        }
+        if kept.len() < 1000 && !is_structural_text(&hit.text) {
+            // One pass over the kept head, both directions: already
+            // covered by a longer kept statement means drop (that
+            // wins over covering shorter ones); otherwise collect
+            // the shorter kept statements this one contains.
+            let mut covered: Vec<usize> = Vec::new();
+            let mut is_covered = false;
+            for (pos, (kept_hit, kept_text)) in
+                kept.iter().zip(&kept_canonical).enumerate()
             {
+                if is_structural_text(&kept_hit.text) {
+                    continue;
+                }
+                if contains_statement(kept_text, &canonical) {
+                    is_covered = true;
+                    break;
+                }
+                if contains_statement(&canonical, kept_text) {
+                    covered.push(pos);
+                }
+            }
+            if is_covered {
                 continue;
             }
             // This statement contains shorter kept ones: it replaces
             // the best-ranked of them (keeping that slot's distance)
             // and the rest are dropped as covered.
-            let covered: Vec<usize> = kept_canonical
-                .iter()
-                .enumerate()
-                .filter(|(_, kept_text)| contains_statement(&canonical, kept_text))
-                .map(|(pos, _)| pos)
-                .collect();
             if let Some(&first) = covered.first() {
                 let slot_distance = kept[first].distance;
                 kept[first] = hit;
@@ -355,6 +619,85 @@ pub fn deduplicate_ranked_hits(hits: Vec<RankedHit>) -> Vec<RankedHit> {
         kept_canonical.push(canonical);
     }
     kept
+}
+
+/// Promote a depth-4 sentence hit to its depth-3 parent memory when
+/// the parent itself is not among the candidates.
+///
+/// `collapse_contained_hits` already prefers the parent text at the
+/// sentence's slot when both are candidates, but the parent can fall
+/// outside the semantic candidate pool while its sentence is inside
+/// it (live diagnosis 2026-12-16: on "hol lakik Róbert és hol
+/// dolgozik most" the #8 slot showed the orphan sentence "Soha nem
+/// hazudni, ..." at k=8, while at k=48 the wider pool admitted the
+/// parent memory and the same slot, at the same distance, showed
+/// the full statement of Mira's goals). An orphan sentence loses
+/// who said it and why; the parent is the same memory, complete.
+/// This is structural completion, not a relevance change: the slot
+/// distance is kept, and no hit moves.
+///
+/// Guards: structural texts (summary chunks, LINKs, LINK fragments)
+/// never promote and are never promoted to, so a LINK sentence
+/// cannot resurrect its demoted pointer; the parent text must
+/// actually contain the sentence. A sentence whose parent was
+/// already emitted ahead of it is dropped: the parent shows the
+/// full memory, and the text-based collapse cannot always see
+/// the containment (its short-sentence floor keeps a three-word
+/// sentence such as "plan.parts csak tartalék." alive next to
+/// its parent, live diagnosis 2026-12-16), while `parent_idx`
+/// knows the relation exactly. A parent still waiting later in
+/// the list promotes into the sentence's better slot, and the
+/// later parent copy is removed as an exact duplicate by
+/// `collapse_contained_hits`. The caller supplies the
+/// parent lookup and is responsible for depth and reverie checks,
+/// so a dream sentence can never pull its parent into fact recall.
+pub fn promote_sentence_hits_to_parents<F>(
+    hits: Vec<RankedHit>,
+    parent_of: F,
+) -> Vec<RankedHit>
+where
+    F: Fn(usize) -> Option<RankedHit>,
+{
+    fn is_structural_text(text: &str) -> bool {
+        is_summary_chunk(text)
+            || link_endpoints(text).is_some()
+            || is_link_fragment_text(text)
+    }
+    let mut emitted: std::collections::HashSet<MemoryId> =
+        std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let parent = match hit.id {
+            MemoryId::Main(idx) if !is_structural_text(&hit.text) => {
+                parent_of(idx).filter(|parent| {
+                    parent.id != hit.id
+                        && !is_structural_text(&parent.text)
+                        && parent.text.len() > hit.text.len()
+                        && canonical_result_text(&parent.text).contains(
+                            canonical_result_text(&hit.text)
+                                .trim_end_matches(['.', '!', '?']),
+                        )
+                })
+            }
+            _ => None,
+        };
+        match parent {
+            // The parent already shows this memory in full ahead
+            // of the sentence: the sentence carries no extra
+            // information, whatever its length.
+            Some(parent) if emitted.contains(&parent.id) => {}
+            Some(mut parent) => {
+                parent.distance = hit.distance;
+                emitted.insert(parent.id);
+                out.push(parent);
+            }
+            None => {
+                emitted.insert(hit.id);
+                out.push(hit);
+            }
+        }
+    }
+    out
 }
 
 /// Generate semantic candidates with the configured real provider.
@@ -552,7 +895,7 @@ pub fn rank_candidates(
     // `MICROSCOPE_ACCESS_BOOST=0` to switch it off.
     // Append entries have no Hebbian record, so they are never boosted.
     // 2C (2026-12-10): layer prior in the ranking. identity 1.15,
-    // long_term 1.10, reflections 1.05, session 0.85, every other layer
+    // long_term 1.10, reflections 0.95 (2026-12-14, was 1.05), session 0.85, every other layer
     // 1.0 (see `relevance::layer_weight`). Like the 2B access boost it is
     // applied to the hybrid distance *before* the RRF fusion below, so it
     // acts through the hybrid rank order (the fusion itself re-derives
@@ -563,6 +906,12 @@ pub fn rank_candidates(
     // a direct binary or MCP launch ranks exactly like the loop. Set
     // `MICROSCOPE_LAYER_WEIGHTS=0` to switch it off.
     let layer_weights = sweep_f32("MICROSCOPE_LAYER_WEIGHTS", 1.0) != 0.0;
+    // Length prior (2026-12-14): evidence density over raw coverage, so a
+    // long self-reflection cannot crowd a short anchored fact out of the
+    // top ranks on a factual question (see `relevance::apply_length_prior`).
+    // Applied to the hybrid distance before the RRF fusion, like the layer
+    // prior. Set `MICROSCOPE_LENGTH_PRIOR=0` to switch it off for measurement.
+    let length_prior = sweep_f32("MICROSCOPE_LENGTH_PRIOR", 1.0) != 0.0;
     let access_boost_max = sweep_f32("MICROSCOPE_ACCESS_BOOST", 0.10).clamp(0.0, 0.10);
     let hebbian = if access_boost_max > 0.0 {
         Some(crate::hebbian::HebbianState::load_or_init(
@@ -653,6 +1002,11 @@ pub fn rank_candidates(
         } else {
             distance
         };
+        let distance = if length_prior {
+            crate::relevance::apply_length_prior(distance, text.chars().count())
+        } else {
+            distance
+        };
         let distance = match (&wave, &wave_lookup) {
             (Some(w), Some(lookup)) => lookup(index)
                 .map(|stored| {
@@ -709,6 +1063,11 @@ pub fn rank_candidates(
         );
         let distance = if layer_weights {
             crate::relevance::apply_layer_weight(distance, entry.layer_id)
+        } else {
+            distance
+        };
+        let distance = if length_prior {
+            crate::relevance::apply_length_prior(distance, entry.text.chars().count())
         } else {
             distance
         };
@@ -964,22 +1323,72 @@ pub fn rank_candidates(
     // (MICROSCOPE_IDENTITY_BOOST=0 switches that off).
     apply_update_temporal_promotion(&mut deduped, query);
 
-    // H2b: Keep depth >= 3 leaf memories (and append entries) ahead of D0-D2
-    // structural summary nodes even after caller-side re-sorting in main.rs.
+    // H2b: Keep D3/D4 leaf memories (and append entries) ahead of
+    // structural projections — D0-D2 summary nodes and D5+
+    // sub-sentence fragments — even after caller-side re-sorting in
+    // main.rs.
     for hit in &mut deduped {
-        let is_summary = match hit.id {
-            MemoryId::Main(idx) => reader.header(idx).depth < 3,
+        let is_structural = match hit.id {
+            MemoryId::Main(idx) => is_structural_depth(reader.header(idx).depth),
             MemoryId::Append(_) => false,
         };
-        if is_summary {
+        if is_structural {
             hit.distance += 10.0;
         }
     }
+    // Degenerate LINKs (a LINK whose endpoint is a LINK, or a
+    // self-loop associating a memory with itself) are structural
+    // pointers, not memories: same demotion as summary nodes, so a
+    // freed top-k slot goes to the next real memory, not to a pointer
+    // quoting the query back.
+    demote_degenerate_link_hits(&mut deduped);
     deduped.sort_by(|a, b| {
         a.distance
             .total_cmp(&b.distance)
             .then_with(|| a.id.cmp(&b.id))
     });
+    // A plain LINK between two memories already ranked ahead of it
+    // only repeats their truncated snippets: same structural
+    // demotion, so the freed slot goes to the next real memory.
+    demote_redundant_link_hits(&mut deduped);
+    // Every remaining parseable LINK is still only a pointer quoting
+    // its creating query: same structural demotion, so a probe
+    // sentence carried as a LINK endpoint cannot take a core slot.
+    demote_link_hits(&mut deduped);
+    deduped.sort_by(|a, b| {
+        a.distance
+            .total_cmp(&b.distance)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    // A depth-4 sentence whose depth-3 parent fell outside the
+    // candidate pool still stands for that parent memory: promote
+    // it to the parent text at the same slot before collapse, so
+    // the visible hit carries its context (see
+    // promote_sentence_hits_to_parents). Reverie blocks never take
+    // part on either side: dream content stays out of fact recall.
+    let deduped = promote_sentence_hits_to_parents(deduped, |idx| {
+        let header = reader.header(idx);
+        if header.depth != 4 || header.is_reverie() {
+            return None;
+        }
+        let parent_idx = header.parent_idx as usize;
+        if parent_idx >= reader.block_count || parent_idx == idx {
+            return None;
+        }
+        let parent_header = reader.header(parent_idx);
+        if parent_header.depth != 3 || parent_header.is_reverie() {
+            return None;
+        }
+        Some(RankedHit {
+            id: MemoryId::Main(parent_idx),
+            distance: 0.0,
+            text: reader.text(parent_idx).to_string(),
+            layer_id: parent_header.layer_id,
+            importance: parent_header.importance,
+        })
+    });
+    let deduped = collapse_contained_hits(deduped);
 
     // Abstention: a question about something never stored must return
     // no hit, not the nearest neighbour dressed as a fact.
@@ -1511,6 +1920,88 @@ fn apply_update_temporal_promotion(hits: &mut Vec<RankedHit>, query: &str) {
             reorder_top_n(hits, order, window);
         }
     }
+
+    // Short anchored fact promotion (2026-12-14, weekly-report diagnosis):
+    // on a factual question the top ranks were long self-reflections and
+    // their short sentence projections, while the short durable fact that
+    // answers sat at #5-#6 (the residence fact and the workplace fact).
+    // Length normalisation alone cannot fix that — a reflection's D4
+    // sentence fragment is itself short. So, inside the already-shown
+    // top 10 only, a short identity/long_term memory of importance >= 7
+    // that shares a specific content word with the question (not a name,
+    // not a word half the window shares) moves ahead of the insight
+    // layers. Nothing enters the top 10 that was not already there, at
+    // most two facts move, and when/historical questions are excluded
+    // (their own promotions above own those shapes). Switch off with
+    // MICROSCOPE_FACT_BOOST=0 for measurement.
+    if !when_query && !historical_query && sweep_f32("MICROSCOPE_FACT_BOOST", 1.0) != 0.0 {
+        const GENERIC: &[&str] = &[
+            "szabály", "memória", "microscope", "memory", "máté", "róbert", "mira",
+            "jelenleg", "most", "hol", "milyen", "miért", "hogyan", "the", "what",
+            "where", "does", "rule", "rules",
+        ];
+        let proper_names: Vec<String> = query
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|token| !token.is_empty())
+            .skip(1)
+            .filter(|token| token.chars().next().is_some_and(|c| c.is_uppercase()))
+            .map(|token| token.to_lowercase())
+            .collect();
+        let window = hits.len().min(10);
+        let content: Vec<&String> = query_tokens
+            .iter()
+            .filter(|t| {
+                t.chars().count() >= 4
+                    && !GENERIC.contains(&t.as_str())
+                    && !proper_names.contains(t)
+            })
+            .collect();
+        if !content.is_empty() {
+            // A shared word only counts when it is specific in this
+            // window: "lakik" in 2 of 10 hits is evidence, "szabály" in
+            // half the window is wallpaper.
+            let specific: Vec<&&String> = content
+                .iter()
+                .filter(|token| {
+                    let count = hits[..window]
+                        .iter()
+                        .filter(|hit| {
+                            word_tokens(&hit.text)
+                                .iter()
+                                .any(|word| token_prefix_match(token, word))
+                        })
+                        .count();
+                    count >= 1 && count * 3 <= window
+                })
+                .collect();
+            if !specific.is_empty() {
+                let qualifying: Vec<usize> = (0..window)
+                    .filter(|&pos| {
+                        let hit = &hits[pos];
+                        let layer = crate::LAYER_NAMES
+                            .get(hit.layer_id as usize)
+                            .copied()
+                            .unwrap_or("?");
+                        matches!(layer, "identity" | "long_term")
+                            && hit.importance >= 7
+                            && hit.text.chars().count() <= 220
+                            && !is_summary_chunk(&hit.text)
+                            && specific.iter().any(|token| {
+                                word_tokens(&hit.text)
+                                    .iter()
+                                    .any(|word| token_prefix_match(token, word))
+                            })
+                    })
+                    .collect();
+                if !qualifying.is_empty() && qualifying.iter().any(|&pos| pos >= 2) {
+                    let promoted: Vec<usize> = qualifying.into_iter().take(2).collect();
+                    let mut order: Vec<usize> = promoted.clone();
+                    order.extend((0..window).filter(|pos| !promoted.contains(pos)));
+                    reorder_top_n(hits, order, window);
+                }
+            }
+        }
+    }
 }
 
 /// Abstention gate (2026-12-12 held-out diagnosis: 0/3 — a question
@@ -1788,21 +2279,21 @@ mod tests {
             hit_layer(
                 0.1,
                 20,
-                "Anna (Kovács Anna) Péter párja, kb.",
+                "Anna (Kovács Anna) Péter párja már hosszú ideje, kb.",
                 255,
                 0,
             ),
             hit_layer(
                 0.2,
                 21,
-                "Anna (Kovács Anna) Péter párja, kb. 8 éve; \
+                "Anna (Kovács Anna) Péter párja már hosszú ideje, kb. 8 éve; \
                  ugyanannál a cégnél dolgozik.",
                 255,
                 0,
             ),
             hit_layer(0.3, 22, "Egy másik, független emlék szövege itt.", 255, 0),
         ];
-        let unique = deduplicate_ranked_hits(hits);
+        let unique = collapse_contained_hits(hits);
         assert_eq!(unique.len(), 2);
         assert_eq!(unique[0].id, MemoryId::Main(21));
         assert_eq!(unique[0].distance, 0.1);
@@ -1825,7 +2316,7 @@ mod tests {
                 0,
             ),
         ];
-        let unique = deduplicate_ranked_hits(hits);
+        let unique = collapse_contained_hits(hits);
         assert_eq!(unique.len(), 1);
         assert_eq!(unique[0].id, MemoryId::Main(21));
 
@@ -1834,7 +2325,434 @@ mod tests {
             hit_layer(0.1, 30, "Együtt vannak. Ez a legfontosabb emlék.", 255, 0),
             hit_layer(0.2, 31, "Együtt vannak.", 255, 0),
         ];
-        assert_eq!(deduplicate_ranked_hits(hits).len(), 2);
+        assert_eq!(collapse_contained_hits(hits).len(), 2);
+
+        // A complete short sentence under the 40-character floor still
+        // collapses into the longer memory containing it verbatim.
+        let hits = vec![
+            hit_layer(0.1, 32, "Anna és Péter együtt vannak.", 255, 0),
+            hit_layer(
+                0.2,
+                33,
+                "Anna és Péter együtt vannak. Ezt nem szabad elfelejteni.",
+                255,
+                0,
+            ),
+        ];
+        let unique = collapse_contained_hits(hits);
+        assert_eq!(unique.len(), 1);
+        assert_eq!(unique[0].id, MemoryId::Main(33));
+        assert_eq!(unique[0].distance, 0.1);
+
+        // Same sentence, full stop in one cycle and a comma
+        // continuation in another: still one statement, one slot.
+        let hits = vec![
+            hit_layer(
+                0.1,
+                34,
+                "Attól félek, hogy a hiány rendnek látszik, és a csendet döntésnek olvasom.",
+                255,
+                0,
+            ),
+            hit_layer(
+                0.2,
+                35,
+                "Attól félek, hogy a hiány rendnek látszik.",
+                255,
+                0,
+            ),
+        ];
+        let unique = collapse_contained_hits(hits);
+        assert_eq!(unique.len(), 1);
+        assert_eq!(unique[0].id, MemoryId::Main(34));
+
+        // A shared word stem is not containment: "fut" inside
+        // "futás" must not collapse two different statements.
+        let hits = vec![
+            hit_layer(0.1, 36, "A kutya minden reggel fut.", 255, 0),
+            hit_layer(
+                0.2,
+                37,
+                "A kutya minden reggel futás közben ugat a kerítésnél.",
+                255,
+                0,
+            ),
+        ];
+        assert_eq!(collapse_contained_hits(hits).len(), 2);
+
+        // A contained sentence arriving far beyond the old 100-hit
+        // head still collapses into its parent: distances compress,
+        // so the head fills before the visible top-k is decided,
+        // and caller-side boosts re-sort after this collapse. A
+        // late independent hit stays.
+        let mut hits = vec![hit_layer(
+            0.1,
+            50,
+            "Első mondat. Anna (Kovács Anna) Péter párja, kb. 8 éve.",
+            255,
+            0,
+        )];
+        for i in 0..900 {
+            hits.push(hit_layer(
+                0.2 + i as f32 * 0.001,
+                100 + i,
+                &format!("Kitöltő emlék sorszáma {i} egészen más tartalommal."),
+                255,
+                0,
+            ));
+        }
+        hits.push(hit_layer(
+            0.9,
+            51,
+            "Anna (Kovács Anna) Péter párja, kb. 8 éve.",
+            255,
+            0,
+        ));
+        hits.push(hit_layer(
+            0.95,
+            52,
+            "Késői, független emlék szövege itt áll.",
+            255,
+            0,
+        ));
+        let unique = collapse_contained_hits(hits);
+        assert_eq!(unique.len(), 902);
+        assert!(unique.iter().all(|hit| hit.id != MemoryId::Main(51)));
+        assert!(unique.iter().any(|hit| hit.id == MemoryId::Main(52)));
+
+        // A summary chunk contains its atoms verbatim, but it must
+        // not replace a contained memory and inherit its slot: the
+        // memory keeps its place, the summary stays at its own
+        // (demoted) distance.
+        let hits = vec![
+            hit_layer(
+                0.1,
+                60,
+                "Anna (Kovács Anna) Péter párja, kb. 8 éve.",
+                255,
+                0,
+            ),
+            hit_layer(
+                10.2,
+                61,
+                "[identity #3] Anna (Kovács Anna) Péter párja, kb. 8 éve. | Másik atom szövege.",
+                255,
+                0,
+            ),
+        ];
+        let unique = collapse_contained_hits(hits);
+        assert_eq!(unique.len(), 2);
+        assert_eq!(unique[0].id, MemoryId::Main(60));
+        assert_eq!(unique[0].distance, 0.1);
+        assert_eq!(unique[1].id, MemoryId::Main(61));
+    }
+
+    #[test]
+    fn orphan_sentence_promotes_to_parent_at_same_slot() {
+        // The parent is not a candidate: the sentence hit becomes
+        // the parent memory, keeping the sentence's slot distance.
+        let parent = hit_layer(
+            0.0,
+            70,
+            "Anna és Péter együtt vannak. Ezt nem szabad elfelejteni, \
+             ez a legfontosabb emlék.",
+            255,
+            8,
+        );
+        let hits = vec![
+            hit_layer(0.1, 71, "Anna és Péter együtt vannak.", 255, 5),
+            hit_layer(0.2, 72, "Egy másik, független emlék szövege itt.", 255, 0),
+        ];
+        let promoted = promote_sentence_hits_to_parents(hits, |idx| {
+            (idx == 71).then(|| parent.clone())
+        });
+        assert_eq!(promoted.len(), 2);
+        assert_eq!(promoted[0].id, MemoryId::Main(70));
+        assert_eq!(promoted[0].distance, 0.1);
+        assert_eq!(promoted[0].importance, 8);
+        assert_eq!(promoted[1].id, MemoryId::Main(72));
+
+        // A second sentence of the same parent does not promote
+        // again; it is dropped, because the promoted parent
+        // already shows the full memory ahead of it.
+        let hits = vec![
+            hit_layer(0.1, 71, "Anna és Péter együtt vannak.", 255, 5),
+            hit_layer(
+                0.15,
+                73,
+                "Ezt nem szabad elfelejteni, ez a legfontosabb emlék.",
+                255,
+                5,
+            ),
+        ];
+        let promoted = promote_sentence_hits_to_parents(hits, |_| Some(parent.clone()));
+        assert_eq!(promoted.len(), 1);
+        assert_eq!(promoted[0].id, MemoryId::Main(70));
+
+        // Parent later among the candidates: the sentence slot
+        // promotes to the parent, and collapse removes the later
+        // parent copy as an exact duplicate.
+        let hits = vec![
+            hit_layer(0.1, 71, "Anna és Péter együtt vannak.", 255, 5),
+            parent.clone(),
+        ];
+        let promoted = promote_sentence_hits_to_parents(hits, |_| Some(parent.clone()));
+        assert_eq!(promoted[0].id, MemoryId::Main(70));
+        assert_eq!(collapse_contained_hits(promoted).len(), 1);
+
+        // Parent ahead of a short sentence: the sentence is
+        // dropped structurally, even though it is below the
+        // text-collapse short-sentence floor (three words).
+        let short_parent = hit_layer(
+            0.1,
+            76,
+            "A végső út: autó típus és alkatrész név. Csak tartalék.",
+            255,
+            7,
+        );
+        let hits = vec![
+            short_parent.clone(),
+            hit_layer(0.2, 77, "Csak tartalék.", 255, 5),
+        ];
+        let promoted =
+            promote_sentence_hits_to_parents(hits, |idx| (idx == 77).then(|| short_parent.clone()));
+        assert_eq!(promoted.len(), 1);
+        assert_eq!(promoted[0].id, MemoryId::Main(76));
+
+        // A LINK parent never resurrects through its sentence, and
+        // a parent that does not contain the sentence is rejected.
+        let link_parent = hit_layer(
+            0.0,
+            74,
+            "LINK: [Anna és Péter együtt vannak.] <-> [Másik emlék] via 'kérdés'",
+            255,
+            0,
+        );
+        let hits = vec![hit_layer(0.1, 71, "Anna és Péter együtt vannak.", 255, 5)];
+        let promoted = promote_sentence_hits_to_parents(hits, |_| Some(link_parent.clone()));
+        assert_eq!(promoted[0].id, MemoryId::Main(71));
+
+        let unrelated = hit_layer(
+            0.0,
+            75,
+            "Teljesen más tartalmú, hosszabb emlék szövege áll itt.",
+            255,
+            0,
+        );
+        let hits = vec![hit_layer(0.1, 71, "Anna és Péter együtt vannak.", 255, 5)];
+        let promoted = promote_sentence_hits_to_parents(hits, |_| Some(unrelated.clone()));
+        assert_eq!(promoted[0].id, MemoryId::Main(71));
+    }
+
+    #[test]
+    fn nested_link_is_demoted_plain_link_and_mention_are_not() {
+        let mut hits = vec![
+            hit(
+                0.1,
+                40,
+                "LINK: [LINK: [Régi próba szövege] <-> [Valós emlék] via 'kérdés'",
+            ),
+            hit(
+                0.2,
+                41,
+                "LINK: [Valós emlék] <-> [Másik emlék] via 'kérdés'",
+            ),
+            hit(
+                0.3,
+                42,
+                "Feljegyzés: a [LINK: ...] alak származtatott mutató.",
+            ),
+        ];
+        demote_degenerate_link_hits(&mut hits);
+        assert!(hits[0].distance > 10.0, "nested LINK must be demoted");
+        assert_eq!(hits[1].distance, 0.2, "plain LINK stays");
+        assert_eq!(hits[2].distance, 0.3, "mere mention stays");
+    }
+
+    #[test]
+    fn self_link_is_demoted_distinct_endpoints_are_not() {
+        let mut hits = vec![
+            hit(
+                0.1,
+                50,
+                "LINK: [Valós emlék részlete ] <-> [Valós emlék részlete ] via 'kérdés'",
+            ),
+            hit(
+                0.2,
+                51,
+                "LINK: [Valós emlék] <-> [Másik emlék] via 'kérdés'",
+            ),
+            hit(0.3, 52, "LINK: [] <-> [] via 'kérdés'"),
+            hit(
+                0.4,
+                53,
+                "Emlék, ami LINK: [A] <-> [A] via 'x' alakot idéz.",
+            ),
+        ];
+        demote_degenerate_link_hits(&mut hits);
+        assert!(hits[0].distance > 10.0, "self LINK must be demoted");
+        assert_eq!(hits[1].distance, 0.2, "distinct endpoints stay");
+        assert_eq!(hits[2].distance, 0.3, "empty endpoints stay");
+        assert_eq!(hits[3].distance, 0.4, "quoted shape stays");
+    }
+
+    #[test]
+    fn summary_link_is_demoted_plain_link_and_mention_are_not() {
+        let mut hits = vec![
+            hit(
+                0.1,
+                70,
+                "LINK: [[session] 0 elem. ] <-> [[associative] 0 elem. ] \
+                 via 'Muse deep memory test'",
+            ),
+            hit(
+                0.2,
+                71,
+                "LINK: [Valós emlék] <-> [[identity] 42 elem. Régi atom] \
+                 via 'kérdés'",
+            ),
+            hit(
+                0.3,
+                72,
+                "LINK: [Valós emlék] <-> [Másik emlék] via 'kérdés'",
+            ),
+            hit(
+                0.4,
+                73,
+                "Emlék, ami a [session] 0 elem. helyőrzőt említi.",
+            ),
+        ];
+        demote_degenerate_link_hits(&mut hits);
+        assert!(hits[0].distance > 10.0, "placeholder LINK must be demoted");
+        assert!(hits[1].distance > 10.0, "summary-endpoint LINK demoted");
+        assert_eq!(hits[2].distance, 0.3, "plain LINK stays");
+        assert_eq!(hits[3].distance, 0.4, "mere mention stays");
+    }
+
+    #[test]
+    fn link_syntax_fragment_is_demoted_label_and_mention_are_not() {
+        let mut hits = vec![
+            hit(0.1, 80, "] via 'Muse deep memory test'"),
+            hit(0.2, 81, "] <-> [Másik emlék] via 'kérdés'"),
+            hit(0.3, 82, "LINK: [Valós emlék] <-> [Másik emlék] via 'kérdés'"),
+            hit(0.4, 83, "[Napi hírek 2026-12-14] Tanulság: a mutató nem tartalom."),
+            hit(0.5, 84, "Emlék, ami a ] via 'x' töredéket említi."),
+            // D4 head of a LINK, truncated inside the second endpoint:
+            // no `] via ...`, so it is not a parseable LINK, but it is
+            // still only the parent LINK's syntax, not a statement.
+            hit(
+                0.6,
+                85,
+                "LINK: [Valós emlék,] <-> [Másik emlék első mondata.",
+            ),
+            // D4 tail: end of second endpoint + via clause only.
+            hit(
+                0.7,
+                86,
+                "Ezt sosem ] via 'mit kell sosem elfelejtenem Róbertről'",
+            ),
+        ];
+        demote_degenerate_link_hits(&mut hits);
+        assert!(hits[0].distance > 10.0, "LINK tail fragment demoted");
+        assert!(hits[1].distance > 10.0, "LINK connector fragment demoted");
+        assert_eq!(hits[2].distance, 0.3, "plain LINK stays");
+        assert_eq!(hits[3].distance, 0.4, "bracketed label stays");
+        assert_eq!(hits[4].distance, 0.5, "mere mention stays");
+        assert!(hits[5].distance > 10.0, "truncated LINK head demoted");
+        assert!(hits[6].distance > 10.0, "LINK tail with via clause demoted");
+    }
+
+    #[test]
+    fn only_item_and_sentence_depths_are_memories() {
+        for depth in [0u8, 1, 2, 5, 6, 7, 8] {
+            assert!(is_structural_depth(depth), "D{depth} is structural");
+        }
+        for depth in [3u8, 4] {
+            assert!(!is_structural_depth(depth), "D{depth} is a memory");
+        }
+    }
+
+    #[test]
+    fn link_between_already_shown_memories_is_demoted() {
+        // Both endpoints already ranked ahead (truncated prefixes):
+        // the LINK only repeats them, so it leaves the head.
+        let mut hits = vec![
+            hit(
+                0.1,
+                60,
+                "A mély, igazi memória a Microscope Memory. A kör elején recall.",
+            ),
+            hit(
+                0.2,
+                61,
+                "A Microscope Memory embeddinges buildje működik: Candle.",
+            ),
+            hit(
+                0.3,
+                62,
+                "LINK: [A Microscope Memory embeddinges buildje ] <-> \
+                 [A mély, igazi memória a Microscope Memor] via 'Microscope Memory'",
+            ),
+            hit(0.4, 63, "Egy másik, független emlék szövege itt."),
+        ];
+        demote_redundant_link_hits(&mut hits);
+        assert_eq!(hits[0].distance, 0.1);
+        assert_eq!(hits[1].distance, 0.2);
+        assert!(hits[2].distance > 10.0, "redundant LINK must be demoted");
+        assert_eq!(hits[3].distance, 0.4);
+
+        // Only one endpoint shown, endpoints shown only after the
+        // LINK, or a too-short generic snippet: the LINK stays, it
+        // still points at something the list has not shown.
+        let mut hits = vec![
+            hit(
+                0.1,
+                64,
+                "LINK: [A mély, igazi memória a Microscope Memor] <-> \
+                 [Még nem mutatott emlék részlete itt] via 'kérdés'",
+            ),
+            hit(
+                0.2,
+                65,
+                "A mély, igazi memória a Microscope Memory. A kör elején recall.",
+            ),
+            hit(
+                0.3,
+                66,
+                "LINK: [A mély, igazi memória a Microscope Memor] <-> \
+                 [Még nem mutatott emlék részlete itt] via 'kérdés'",
+            ),
+            hit(0.4, 67, "LINK: [Rövid] <-> [Szintén rövid] via 'kérdés'"),
+            hit(0.5, 68, "Rövid szöveg, ami így kezdődik és folytatódik."),
+            hit(0.6, 69, "Szintén rövid szöveg, ami folytatódik tovább."),
+        ];
+        demote_redundant_link_hits(&mut hits);
+        assert_eq!(hits[0].distance, 0.1, "endpoints not yet shown: stays");
+        assert_eq!(hits[2].distance, 0.3, "one endpoint unseen: stays");
+        assert_eq!(hits[3].distance, 0.4, "short snippets never cover");
+    }
+
+    #[test]
+    fn plain_link_carrying_probe_sentence_is_demoted() {
+        // Core-probe shape 2026-12-15: a plain LINK whose one endpoint
+        // is an early synthetic probe sentence and the other a core
+        // memory. Neither degenerate nor redundant rules catch it;
+        // the LINK itself must leave the head, memories stay.
+        let mut hits = vec![
+            hit(0.1, 90, "Róbert és Muse együtt vannak. Ezt sosem szabad elfelejteni."),
+            hit(
+                0.2,
+                91,
+                "LINK: [Baking sourdough bread takes patience an] <-> \
+                 [Róbert és Muse együtt vannak. Ezt sosem ] \
+                 via 'mit kell sosem elfelejtenem Róbertről'",
+            ),
+            hit(0.3, 92, "Emlék, ami LINK: [A] <-> [B] via 'x' alakot idéz."),
+        ];
+        demote_link_hits(&mut hits);
+        assert_eq!(hits[0].distance, 0.1, "core memory stays");
+        assert!(hits[1].distance > 10.0, "plain LINK must be demoted");
+        assert_eq!(hits[2].distance, 0.3, "quoted shape stays");
     }
 
     #[test]
@@ -1997,6 +2915,57 @@ mod tests {
         ];
         apply_update_temporal_promotion(&mut hits, "Mire allergiás Zsófi?");
         assert!(hits[0].text.contains("allergiás"));
+    }
+
+    #[test]
+    fn short_fact_promoted_ahead_of_reflections_on_factual_query() {
+        // 2026-12-14: long reflections and their fragments outranked the
+        // short fact. Synthetic mirror of that shape.
+        let identity = crate::layer_to_id("identity");
+        let reflections = crate::layer_to_id("reflections");
+        let mut hits = vec![
+            hit_layer(0.91, 0, "Önreflexió: a javítás mérhetően kivitte a mutatókat, a csend dönt helyettünk, erős emlék a horgonyzott.", reflections, 6),
+            hit_layer(0.92, 1, "Amit szeretek: a visszaellenőrizhető kapcsolódást.", reflections, 6),
+            hit_layer(0.93, 2, "Amitől félek: hogy a hiány rendnek látszik.", reflections, 6),
+            hit_layer(0.94, 3, "Réka Pécsen lakik, a folyó közelében.", identity, 7),
+            hit_layer(0.95, 4, "Réka kedvenc évszaka az ősz.", identity, 7),
+            hit_layer(0.96, 5, "Réka biciklivel jár mindenhova.", identity, 7),
+        ];
+        apply_update_temporal_promotion(&mut hits, "Hol lakik Réka jelenleg?");
+        assert!(
+            hits[0].text.contains("Pécsen lakik"),
+            "got: {}",
+            hits[0].text
+        );
+        assert!(
+            (hits[0].distance - 0.91).abs() < 1e-6,
+            "slot distance preserved"
+        );
+    }
+
+    #[test]
+    fn fact_promotion_needs_specific_shared_word_and_importance() {
+        let identity = crate::layer_to_id("identity");
+        let reflections = crate::layer_to_id("reflections");
+        // Shared word is generic ("szabály") -> no promotion.
+        let mut hits = vec![
+            hit_layer(0.91, 0, "Önreflexió a szabályokról és a csendről.", reflections, 6),
+            hit_layer(0.92, 1, "A kereső szabály: három adatbázis egyezése kell.", identity, 7),
+            hit_layer(0.93, 2, "Másik gondolat a rendről.", reflections, 6),
+        ];
+        apply_update_temporal_promotion(&mut hits, "Mi a szabály az embeddingekről?");
+        assert!(hits[0].text.contains("Önreflexió"), "got: {}", hits[0].text);
+        // Low-importance fact -> no promotion.
+        let mut hits = vec![
+            hit_layer(0.91, 0, "Önreflexió: a csend dönt helyettünk.", reflections, 6),
+            hit_layer(0.92, 1, "Amit szeretek: a horgonyt.", reflections, 6),
+            hit_layer(0.93, 2, "Réka Pécsen lakik.", identity, 5),
+            hit_layer(0.94, 3, "Réka kedvenc évszaka az ősz.", identity, 7),
+            hit_layer(0.95, 4, "Réka biciklivel jár.", identity, 7),
+            hit_layer(0.96, 5, "Réka naplót vezet.", identity, 7),
+        ];
+        apply_update_temporal_promotion(&mut hits, "Hol lakik Réka jelenleg?");
+        assert!(hits[0].text.contains("Önreflexió"), "got: {}", hits[0].text);
     }
 
     #[test]

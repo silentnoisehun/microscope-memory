@@ -1110,13 +1110,20 @@ fn build_inner(
     if consolidating {
         let installed_blocks = read_meta_block_count(Path::new(&config.paths.output_dir));
         if installed_blocks > 0 && n < installed_blocks {
-            if at_cap {
+            // Intentional deletion (owner-commanded cleanup of test/probe
+            // contamination) also shrinks the index; allow it only when the
+            // operator explicitly opts in for that one rebuild.
+            let allow_shrink = std::env::var("MICROSCOPE_ALLOW_REBUILD_SHRINK")
+                .map(|v| v == "1")
+                .unwrap_or(false);
+            if at_cap || allow_shrink {
                 println!(
-                    "  {} rebuild shrinks {} -> {} blocks (layer_retention_entries={} trims the mirror)",
+                    "  {} rebuild shrinks {} -> {} blocks (layer_retention_entries={} trims the mirror, allow_shrink={})",
                     "WARN".yellow(),
                     installed_blocks,
                     n,
-                    cap
+                    cap,
+                    allow_shrink
                 );
             } else {
                 return Err(format!(

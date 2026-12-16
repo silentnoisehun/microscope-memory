@@ -26,6 +26,7 @@ ajánlja fel long_term-be, ami tartós, de még nincs a tartós rétegekben
 — ez futhat cronból is, emberi beavatkozás nélkül.
 """
 
+import hashlib
 import json
 import re
 import sys
@@ -211,16 +212,39 @@ def candidates_from(text: str, known=None, dedupe=True):
     return kept, dropped
 
 
+def parent_id(sentence: str) -> str:
+    """Szülő-mondat stabil azonosítója: SHA-256 első 12 hex jegye."""
+    return hashlib.sha256(sentence.encode("utf-8")).hexdigest()[:12]
+
+
 def summarize(text: str, known=None, max_sentences: int = 5) -> str:
     """Turn-végi összegzés: a legmagasabb pontszámú tartós mondatok,
-    egy bekezdésbe fűzve — ez megy long_term-be, imp=7-tel."""
+    egy bekezdésbe fűzve — ez megy long_term-be, imp=7-tel.
+
+    A beolvasztott sor magával viszi az eredetét (2026-12-15):
+    a szülő-mondatok azonosítói, az előjövési helyzet és a cáfolat
+    belekerülnek magába a tárolt szövegbe, mert később kereséssel
+    nem lehet visszahozni, amit az összevonás eldobott. A szülők
+    szövege változatlanul az összegzésben áll, így az azonosító
+    visszaellenőrizhető."""
     kept, _ = candidates_from(text, known, dedupe=False)
     kept.sort(key=lambda c: -c["score"])
     top = kept[:max_sentences]
     # eredeti sorrend visszaállítása, hogy olvasható legyen
     order = {c["text"]: i for i, c in enumerate(kept)}
     top.sort(key=lambda c: order[c["text"]])
-    return " ".join(c["text"] for c in top)
+    if not top:
+        return ""
+    body = " ".join(c["text"] for c in top)
+    parents = ",".join(parent_id(c["text"]) for c in top)
+    speakers = ",".join(sorted({c["speaker"] for c in top}))
+    provenance = (
+        f" [eredet: session-összegzés, szülők={parents}, beszélők={speakers}; "
+        f"előjön, ha a szülő-mondatok témája kerül elő; "
+        f"cáfolja, ha egy szülő-mondatról kiderül, hogy nem hangzott el "
+        f"vagy visszavonták]"
+    )
+    return body + provenance
 
 
 def read_input(path_arg):
@@ -308,7 +332,13 @@ def self_test():
     ok = "Eldöntöttem" in summary and "Szia" not in summary
     print(f"{'OK ' if ok else 'HIBA'} összegzés :: {summary!r}")
     failed += 0 if ok else 1
-    print(f"Önteszt: {len(cases) + 2 - failed}/{len(cases) + 2} OK")
+    # beolvasztott sor eredete: szülő-azonosító, helyzet, cáfolat
+    parent = "Eldöntöttem, hogy a Microscope automatikusan mentsen turn végén."
+    ok = (f"szülők={parent_id(parent)}" in summary
+          and "előjön, ha" in summary and "cáfolja, ha" in summary)
+    print(f"{'OK ' if ok else 'HIBA'} összegzés-eredet :: {summary!r}")
+    failed += 0 if ok else 1
+    print(f"Önteszt: {len(cases) + 3 - failed}/{len(cases) + 3} OK")
     return 1 if failed else 0
 
 

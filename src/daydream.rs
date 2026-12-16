@@ -193,7 +193,13 @@ fn safe_truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
     } else {
-        format!("{}...", &s[..max])
+        // Respect UTF-8 char boundaries: Hungarian accented chars (á, ó, ő, ű)
+        // are multi-byte, so a raw byte slice at `max` can panic.
+        let mut end = max;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", &s[..end])
     }
 }
 
@@ -247,6 +253,23 @@ mod tests {
         let s = safe_truncate("hello world this is a long string", 10);
         assert!(s.len() <= 13); // 10 + "..."
         assert!(s.ends_with("..."));
+    }
+
+    #[test]
+    fn test_safe_truncate_hungarian_accents() {
+        // á, ó, ő, ű are 2 bytes each; cutting at every byte limit must not panic.
+        let s = "árvíztűrő tükörfúrógép őszinte álom";
+        for max in 0..s.len() {
+            let out = safe_truncate(s, max);
+            assert!(out.is_char_boundary(out.len()));
+            if max < s.len() {
+                assert!(out.ends_with("..."), "max={max} out={out}");
+            }
+        }
+        // The historical panic: limit landing inside a multi-byte char.
+        assert_eq!(safe_truncate("ááááááááááááááááááááá", 40), "áááááááááááááááááááá...");
+        assert_eq!(safe_truncate("őőő", 3), "ő...");
+        assert_eq!(safe_truncate("űűűűű", 5), "űű...");
     }
 
     #[test]

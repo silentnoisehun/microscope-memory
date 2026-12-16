@@ -275,11 +275,18 @@ impl ThoughtGraphState {
 
             // Check if trail matches pattern prefix and current query matches the last element
             if trail == &seq[..prefix_len] && seq[prefix_len] == current_query_hash {
-                // Full match — boost result blocks
+                // Full match — boost result blocks. Matching patterns are
+                // usually nested variants of the same trail, so summing
+                // their boosts double-counts one piece of evidence: live
+                // (2026-12-15) the stacked boost divided distances by
+                // ~5x, putting unrelated blocks in the top-8 and leaving
+                // a 0.61 distance gap after them. Cap a block's total at
+                // what the single strongest pattern could give (strength
+                // caps at 5.0 everywhere it is updated).
                 let boost = pattern.strength * PATTERN_BOOST_WEIGHT;
                 for &block_idx in &pattern.result_blocks {
                     let entry = boosts.entry(block_idx).or_insert(0.0);
-                    *entry += boost;
+                    *entry = (*entry + boost).min(5.0 * PATTERN_BOOST_WEIGHT);
                 }
             }
         }
@@ -966,6 +973,37 @@ mod tests {
         assert!(boost_map.contains_key(&10));
         assert!(boost_map.contains_key(&20));
         assert!(boost_map.contains_key(&30));
+    }
+
+    #[test]
+    fn test_pattern_boost_stacking_is_capped() {
+        let mut state = make_state();
+        state.current_session_id = 1;
+        state.last_node_ts = now_epoch_ms();
+
+        // Two maximally strong matching patterns over the same block must
+        // not stack past one pattern's ceiling.
+        for id in 0..2 {
+            state.patterns.push(ThoughtPattern {
+                id,
+                sequence: vec![0xAA, 0xBB],
+                frequency: PATTERN_MIN_FREQ,
+                strength: 5.0,
+                last_seen_ms: now_epoch_ms(),
+                result_blocks: vec![10],
+            });
+        }
+        state.nodes.push(ThoughtNode {
+            timestamp_ms: now_epoch_ms(),
+            query_hash: 0xAA,
+            session_id: 1,
+            result_count: 1,
+            dominant_layer: 0,
+            centroid_hash: 0,
+        });
+
+        let boost_map: HashMap<u32, f32> = state.pattern_boost(0xBB).into_iter().collect();
+        assert_eq!(boost_map[&10], 5.0 * PATTERN_BOOST_WEIGHT);
     }
 
     #[test]

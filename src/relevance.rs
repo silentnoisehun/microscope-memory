@@ -136,6 +136,43 @@ pub fn apply_boost(distance: f32, boost: f32) -> f32 {
     distance / (1.0 + boost.max(0.0))
 }
 
+/// Apply the predictive-cache and thought-pattern boosts to ranked
+/// results `(distance, block_idx, is_main)`.
+///
+/// Both boosts come from the same evidence: a prediction's blocks are
+/// copied from a crystallized pattern's `result_blocks`, and
+/// `pattern_boost` boosts those same blocks when the trail matches.
+/// Applying both sequentially counted that one pattern twice (live
+/// 2026-12-15: the predicted set sat in the top-8 with a 0.47 distance
+/// gap after it, unrelated blocks included). A block therefore gets
+/// the larger of the two boosts, once — never their product. Blocks
+/// only in one set keep that set's boost unchanged.
+pub fn apply_predict_pattern_boosts(
+    results: &mut [(f32, usize, bool)],
+    predict: Option<(&std::collections::HashSet<u32>, f32)>,
+    pattern_boosts: &std::collections::HashMap<u32, f32>,
+    pattern_scale: f32,
+) {
+    for (dist, idx, is_main) in results.iter_mut() {
+        if !*is_main {
+            continue;
+        }
+        let idx32 = *idx as u32;
+        let predict_boost = match predict {
+            Some((cached, boost)) if cached.contains(&idx32) => boost,
+            _ => 0.0,
+        };
+        let pattern_boost = pattern_boosts
+            .get(&idx32)
+            .map(|b| b * pattern_scale)
+            .unwrap_or(0.0);
+        let boost = predict_boost.max(pattern_boost);
+        if boost > 0.0 {
+            *dist = apply_boost(*dist, boost);
+        }
+    }
+}
+
 /// Apply an evidence-confidence boost to the rank distance.
 ///
 /// `confidence` is 0..100 (0 = no evidence). The boost is subtracted from
@@ -174,13 +211,43 @@ pub fn apply_access_boost(distance: f32, count: u32, max_boost: f32) -> f32 {
     distance / (1.0 + boost)
 }
 
+/// Length prior for ranking (2026-12-14, weekly-report diagnosis).
+///
+/// Lexical coverage alone rewards length: a 900-character self-reflection
+/// contains some query word by chance and its embedding sits near any
+/// question about the same person, so it outranked the 40-character fact
+/// that actually answers (the residence fact was #6, the workplace fact
+/// #5, both behind long reflections). This is the classic IR length
+/// normalisation problem (BM25's `b` term): evidence density, not raw
+/// coverage, is the signal. The prior is additive on the hybrid distance
+/// (which can be negative after the semantic term, so a multiplicative
+/// factor would invert), logarithmic in length, and capped both ways so
+/// it reorders near-ties without rescuing an unrelated short fragment or
+/// exiling a genuinely relevant long memory:
+///
+/// - 40 chars (short fact): -0.06 (the cap)
+/// - 160 chars (reference): 0
+/// - 900 chars (long reflection): +0.24
+/// - 4000 chars: +0.28 (the cap)
+#[inline]
+pub fn apply_length_prior(distance: f32, text_chars: usize) -> f32 {
+    let ratio = (text_chars.max(1) as f32) / 160.0;
+    let penalty = (0.14 * ratio.ln()).clamp(-0.06, 0.28);
+    distance + penalty
+}
+
 /// Layer prior for ranking (2C, 2026-12-10).
 ///
 /// Layer ids are the positions in `crate::LAYER_NAMES` (`src/lib.rs`):
 /// 0 identity, 1 long_term, 6 reflections, 11 session. Identity and
 /// long_term carry durable facts, reflections carry insights, session is
-/// only the current conversation — so the prior lifts the first three and
-/// pushes session down. Associative is also pushed down (2026-12-11,
+/// only the current conversation — so the prior lifts the fact layers
+/// and pushes session down. Reflections were lifted too (1.05) until
+/// 2026-12-14, when the weekly measurement showed long self-reflections
+/// crowding short facts out of the top ranks on factual questions; an
+/// insight layer must not outrank the fact layers on a fact question, so
+/// reflections now sit slightly below neutral (0.95) — still reachable,
+/// no longer advantaged. Associative is also pushed down (2026-12-11,
 /// measured): its LINK atoms are derived pointers that quote the query
 /// verbatim, so at neutral weight they took 4 of 8 top slots on
 /// "mi az a Microscope Memory", including links to early test probes;
@@ -196,7 +263,7 @@ pub fn layer_weight(layer_id: u8) -> f32 {
     {
         "identity" => 1.15,
         "long_term" => 1.10,
-        "reflections" => 1.05,
+        "reflections" => 0.95,
         "session" => 0.85,
         "associative" => 0.85,
         _ => 1.0,
@@ -368,6 +435,32 @@ mod tests {
     }
 
     #[test]
+    fn predict_and_pattern_boosts_do_not_stack_on_the_same_block() {
+        use std::collections::{HashMap, HashSet};
+        // Block 1 is in both sets (same pattern evidence twice),
+        // block 2 only predicted, block 3 only pattern-boosted,
+        // block 4 in both but not a main result.
+        let cached: HashSet<u32> = [1, 2, 4].into_iter().collect();
+        let pattern: HashMap<u32, f32> = [(1, 0.75), (3, 0.75), (4, 0.75)].into_iter().collect();
+        let mut results = vec![
+            (0.9f32, 1usize, true),
+            (0.9, 2, true),
+            (0.9, 3, true),
+            (0.9, 4, false),
+            (0.9, 5, true),
+        ];
+        apply_predict_pattern_boosts(&mut results, Some((&cached, 0.15)), &pattern, 2.0);
+        // Both: the larger single boost (0.75 * 2.0), not the product.
+        assert!((results[0].0 - apply_boost(0.9, 1.5)).abs() < 1e-6);
+        // Predict only / pattern only: unchanged single boosts.
+        assert!((results[1].0 - apply_boost(0.9, 0.15)).abs() < 1e-6);
+        assert!((results[2].0 - apply_boost(0.9, 1.5)).abs() < 1e-6);
+        // Non-main and unboosted blocks are untouched.
+        assert_eq!(results[3].0, 0.9);
+        assert_eq!(results[4].0, 0.9);
+    }
+
+    #[test]
     fn access_boost_is_zero_at_zero_count_and_capped_at_ten_percent() {
         // 2B (2026-12-10): recall frequency must count, but never more
         // than 10%. Count 0 is the identity; count >= 5 is the full cap.
@@ -403,7 +496,7 @@ mod tests {
         // silently weighting the wrong layer.
         assert_eq!(layer_weight(crate::layer_to_id("identity")), 1.15);
         assert_eq!(layer_weight(crate::layer_to_id("long_term")), 1.10);
-        assert_eq!(layer_weight(crate::layer_to_id("reflections")), 1.05);
+        assert_eq!(layer_weight(crate::layer_to_id("reflections")), 0.95);
         assert_eq!(layer_weight(crate::layer_to_id("session")), 0.85);
         assert_eq!(layer_weight(crate::layer_to_id("associative")), 0.85);
         for name in ["short_term", "emotional", "relational", "code"] {
@@ -450,6 +543,34 @@ mod tests {
             .map(|&x| apply_layer_weight(x, crate::layer_to_id("long_term")))
             .collect();
         assert_eq!(by_original, by_sorted);
+    }
+
+    #[test]
+    fn length_prior_rewards_short_facts_and_caps_both_ways() {
+        // 2026-12-14: long reflections outranked short facts on factual
+        // questions. The prior must move a short fact ahead of an
+        // otherwise-equal long reflection, stay neutral at the reference
+        // length, and never grow unbounded in either direction.
+        let d = 0.5f32;
+        assert!(apply_length_prior(d, 40) < d, "short fact must improve");
+        assert!((apply_length_prior(d, 160) - d).abs() < 1e-6);
+        assert!(apply_length_prior(d, 900) > d + 0.2);
+        assert!(
+            (apply_length_prior(d, 1) - (d - 0.06)).abs() < 1e-6,
+            "bonus capped"
+        );
+        assert!(
+            (apply_length_prior(d, 100_000) - (d + 0.28)).abs() < 1e-6,
+            "penalty capped"
+        );
+        // Monotone in length, and additive so negative hybrid distances
+        // (semantic term) keep the intended direction.
+        assert!(apply_length_prior(-0.5, 40) < -0.5);
+        assert!(apply_length_prior(-0.5, 900) > -0.5);
+        let lens = [10usize, 40, 160, 400, 900, 4000];
+        for pair in lens.windows(2) {
+            assert!(apply_length_prior(d, pair[0]) <= apply_length_prior(d, pair[1]));
+        }
     }
 
     #[test]

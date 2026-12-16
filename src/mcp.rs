@@ -1653,28 +1653,25 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
                 (tg, pc)
             };
 
-        if let Some((cached_blocks, confidence)) = pred_cache.check(qh_tg) {
-            let boost = confidence * crate::thought_graph::PATTERN_BOOST_WEIGHT * attn.weight(6);
-            let cached_set: HashSet<u32> = cached_blocks.iter().copied().collect();
-            for (dist, idx, is_main) in &mut all_results {
-                if *is_main && cached_set.contains(&(*idx as u32)) {
-                    *dist = crate::relevance::apply_boost(*dist, boost);
-                }
-            }
-        }
-
+        // Predictive-cache + pattern boosts share one pattern as their
+        // evidence, so a block in both sets gets the larger boost once
+        // (same as the CLI path; see relevance::apply_predict_pattern_boosts).
+        let predict = pred_cache.check(qh_tg).map(|(cached_blocks, confidence)| {
+            let boost =
+                confidence * crate::thought_graph::PATTERN_BOOST_WEIGHT * attn.weight(6);
+            (
+                cached_blocks.iter().copied().collect::<HashSet<u32>>(),
+                boost,
+            )
+        });
         let pattern_boosts: HashMap<u32, f32> =
             thought_graph.pattern_boost(qh_tg).into_iter().collect();
-        if !pattern_boosts.is_empty() {
-            let tg_scale = attn.weight(5);
-            for (dist, idx, is_main) in &mut all_results {
-                if *is_main {
-                    if let Some(&boost) = pattern_boosts.get(&(*idx as u32)) {
-                        *dist = crate::relevance::apply_boost(*dist, boost * tg_scale);
-                    }
-                }
-            }
-        }
+        crate::relevance::apply_predict_pattern_boosts(
+            &mut all_results,
+            predict.as_ref().map(|(set, boost)| (set, *boost)),
+            &pattern_boosts,
+            attn.weight(5),
+        );
 
         // Temporal + mirror boosts (same as the CLI path): both used to be
         // computed only after ranking and discarded/printed, so they never

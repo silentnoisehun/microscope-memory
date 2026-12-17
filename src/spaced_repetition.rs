@@ -160,9 +160,7 @@ impl SpacedRepetition {
             buf.extend_from_slice(&b.ease_factor.to_le_bytes());
             buf.push(b.importance);
         }
-        let tmp_path = output_dir.join("spaced.bin.tmp");
-        fs::write(&tmp_path, &buf).map_err(|e| format!("write spaced.bin: {}", e))?;
-        fs::rename(&tmp_path, &path).map_err(|e| format!("rename spaced.bin: {}", e))
+        crate::atomic_write::write_atomic(&path, &buf)
     }
 
     /// Remap block indices after a rebuild changed the block layout.

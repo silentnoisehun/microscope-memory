@@ -241,6 +241,15 @@ pub enum Cmd {
     },
     /// Start the Binary Spine IPC listener (Zero JSON)
     Spine,
+    /// AI adapter: local binary socket (256-byte commands, zero JSON).
+    /// Explicit start only, never a network port: Unix socket (0600) or
+    /// Windows named pipe. Anyone who can connect can read/append memory.
+    AiAdapter {
+        /// Socket path (Unix) / pipe name (Windows).
+        /// Default: <output_dir>/ai_adapter.sock
+        #[arg(long)]
+        socket: Option<String>,
+    },
     /// AURÓRA / HOPE állapot-busz (fix 8128 bájt, state_bus.bin).
     /// Külön a memória-indextől: nem olvas/ír blokkot, nem befolyásolja
     /// a recallt. `state-bus tick` = thaw → tick → freeze.

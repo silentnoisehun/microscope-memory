@@ -279,9 +279,7 @@ fn save_attention(path: &Path, state: &AttentionState) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
 
-    let tmp_path = path.with_extension("bin.tmp");
-    fs::write(&tmp_path, &buf).map_err(|e| e.to_string())?;
-    fs::rename(&tmp_path, path).map_err(|e| e.to_string())
+    crate::atomic_write::write_atomic(path, &buf)
 }
 
 fn load_attention(path: &Path) -> AttentionState {

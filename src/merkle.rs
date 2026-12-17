@@ -72,6 +72,61 @@ impl MerkleTree {
         }
     }
 
+    /// Replace one leaf and recompute only its path to the root.
+    ///
+    /// Returns `false` without mutating the tree when the index is out of
+    /// range or the stored node layout does not match `leaf_count` (a
+    /// truncated or hand-edited `merkle.bin` must not be "repaired" into a
+    /// root that looks freshly verified). On success the result is identical
+    /// to rebuilding the whole tree from the updated leaves.
+    pub fn update_leaf(&mut self, index: usize, data: &[u8]) -> bool {
+        if index >= self.leaf_count || self.leaf_count == 0 {
+            return false;
+        }
+        // Validate the full node layout before touching anything.
+        let mut expected_nodes = 0usize;
+        let mut level_len = self.leaf_count;
+        loop {
+            expected_nodes += level_len;
+            if level_len == 1 {
+                break;
+            }
+            level_len = level_len.div_ceil(2);
+        }
+        if self.nodes.len() != expected_nodes {
+            return false;
+        }
+
+        let mut h = Sha256::new();
+        h.update(data);
+        self.nodes[index] = h.finalize().into();
+
+        let mut level_start = 0usize;
+        let mut level_len = self.leaf_count;
+        let mut pos = index;
+        while level_len > 1 {
+            let pair = pos / 2;
+            let left = level_start + pair * 2;
+            // Odd last node is paired with itself, matching `build`.
+            let right = if pair * 2 + 1 < level_len {
+                left + 1
+            } else {
+                left
+            };
+            let mut h = Sha256::new();
+            h.update(self.nodes[left]);
+            h.update(self.nodes[right]);
+            let parent: [u8; 32] = h.finalize().into();
+            self.nodes[level_start + level_len + pair] = parent;
+
+            level_start += level_len;
+            level_len = level_len.div_ceil(2);
+            pos = pair;
+        }
+        self.root = *self.nodes.last().unwrap();
+        true
+    }
+
     /// Verify a single leaf at index against stored hash.
     pub fn verify_leaf(&self, index: usize, data: &[u8]) -> bool {
         if index >= self.leaf_count {
@@ -268,5 +323,46 @@ mod tests {
         let tree1 = MerkleTree::build(&[a.as_slice(), b.as_slice()]);
         let tree2 = MerkleTree::build(&[b.as_slice(), a.as_slice()]);
         assert_ne!(tree1.root, tree2.root, "reordering must change root");
+    }
+
+    #[test]
+    fn update_leaf_matches_full_rebuild() {
+        // Every size 1..=9 (odd counts included) and every position:
+        // the incremental path must land on exactly the rebuilt tree.
+        for count in 1..=9usize {
+            let leaves: Vec<Vec<u8>> = (0..count as u8).map(|i| vec![i; 12]).collect();
+            for index in 0..count {
+                let refs: Vec<&[u8]> = leaves.iter().map(|v| v.as_slice()).collect();
+                let mut tree = MerkleTree::build(&refs);
+                let changed = vec![200u8 + index as u8; 9];
+                assert!(
+                    tree.update_leaf(index, &changed),
+                    "count={count} index={index}"
+                );
+
+                let mut expected_leaves = leaves.clone();
+                expected_leaves[index] = changed;
+                let expected_refs: Vec<&[u8]> =
+                    expected_leaves.iter().map(|v| v.as_slice()).collect();
+                let expected = MerkleTree::build(&expected_refs);
+                assert_eq!(tree.nodes, expected.nodes, "count={count} index={index}");
+                assert_eq!(tree.root, expected.root, "count={count} index={index}");
+            }
+        }
+    }
+
+    #[test]
+    fn update_leaf_rejects_bad_index_and_layout_without_mutating() {
+        let leaves: Vec<Vec<u8>> = (0..4u8).map(|i| vec![i; 8]).collect();
+        let refs: Vec<&[u8]> = leaves.iter().map(|v| v.as_slice()).collect();
+        let mut tree = MerkleTree::build(&refs);
+        let before = tree.nodes.clone();
+        assert!(!tree.update_leaf(4, b"nope"));
+        assert_eq!(tree.nodes, before);
+
+        tree.nodes.pop();
+        let truncated = tree.nodes.clone();
+        assert!(!tree.update_leaf(0, b"nope"));
+        assert_eq!(tree.nodes, truncated);
     }
 }

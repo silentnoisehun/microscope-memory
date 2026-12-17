@@ -5172,6 +5172,39 @@ async fn async_main() {
             // Native MCP server replaces the placeholder binary listener
             microscope_memory::mcp::run(config);
         }
+        Cmd::AiAdapter { socket } => {
+            // Explicit local door, opened only by this command (2026-12-17):
+            // Unix socket / Windows named pipe, never a network port, no
+            // authentication beyond filesystem permissions.
+            use microscope_memory::ai_adapter::{AIAdapter, AISocketListener};
+            let path = socket.unwrap_or_else(|| {
+                Path::new(&config.paths.output_dir)
+                    .join("ai_adapter.sock")
+                    .to_string_lossy()
+                    .to_string()
+            });
+            let mut adapter = match AIAdapter::new(config) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("  {} ai-adapter: {}", "ERR".red(), e);
+                    std::process::exit(1);
+                }
+            };
+            let listener = match AISocketListener::new(&path) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("  {} ai-adapter: {}", "ERR".red(), e);
+                    std::process::exit(1);
+                }
+            };
+            println!("{} ai-adapter listening on {}", "OK".green().bold(), path);
+            println!("  Local socket only. Anyone who can connect can read/append memory.");
+            println!("  Ops: 0 read, 1 write, 2 learn, 3 flush+root, 4 root (256-byte commands)");
+            if let Err(e) = listener.listen(&mut adapter) {
+                eprintln!("  {} ai-adapter: {}", "ERR".red(), e);
+                std::process::exit(1);
+            }
+        }
         Cmd::StateBus { action } => {
             // AURÓRA / HOPE állapot-busz. Külön fájl (state_bus.bin),
             // külön logika: a CLI recall/store soha nem nyúl ide, csak a

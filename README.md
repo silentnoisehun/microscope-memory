@@ -366,7 +366,21 @@ microscope-mem patterns
 microscope-mem hottest 5
 microscope-mem dream
 microscope-mem autonomous
+
+# AI adapter (local binary socket, explicit start only)
+microscope-mem ai-adapter                 # <output_dir>/ai_adapter.sock
+microscope-mem ai-adapter --socket /tmp/microscope.sock
 ```
+
+The AI adapter speaks fixed 256-byte little-endian commands over a Unix
+domain socket (mode 0600) or a Windows named pipe — never a network port,
+and it only runs when started explicitly. Layout:
+`[0..8] block_id u64, [8..12] weight_delta f32, [12] op_code, [13] layer,
+[14..256] payload`. Ops: `0` read block, `1` write (`payload = [len][UTF-8]`,
+append log), `2` learn (Hebbian activation), `3` flush Merkle + root,
+`4` Merkle root; errors reply with op `255` and `[len][message]`. There is
+no authentication beyond filesystem permissions: anyone who can connect can
+read and append memory, so protect the socket path like the memory files.
 
 ---
 

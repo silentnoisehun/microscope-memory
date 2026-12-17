@@ -112,3 +112,100 @@ fn test_lazy_merkle_updates() {
     let result = adapter.process_command(cmd);
     assert!(result.is_ok());
 }
+
+#[test]
+fn test_ai_adapter_root_flush_and_validation() {
+    let (_tmp, config) = setup_test_memory();
+    let mut adapter = AIAdapter::new(config).expect("Failed to create AI adapter");
+
+    // Op 4: root, op 3: flush + root — same root, in payload[..32].
+    for op in [4u8, 3] {
+        let cmd = AICommand {
+            op_code: op,
+            ..AICommand::default()
+        };
+        let response = adapter.process_command(cmd).expect("root/flush");
+        assert_eq!(response.op_code, op);
+        assert_eq!(
+            &response.payload[..32],
+            &adapter.current_merkle_root().unwrap()
+        );
+    }
+
+    // Unknown layer is an error, not a silent reroute to long_term.
+    let mut payload = [0u8; 242];
+    payload[0] = 4;
+    payload[1..5].copy_from_slice(b"test");
+    let cmd = AICommand {
+        op_code: 1,
+        layer: 99,
+        block_id: 0,
+        weight_delta: 0.0,
+        payload,
+    };
+    assert!(adapter.process_command(cmd).is_err());
+
+    // Learn outside the index / with a nonsense delta is an error.
+    assert!(adapter
+        .process_command(AICommand::learn(999_999, 0.1))
+        .is_err());
+    assert!(adapter
+        .process_command(AICommand::learn(0, f32::NAN))
+        .is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn test_ai_adapter_socket_roundtrip() {
+    use microscope_memory::ai_adapter::AISocketListener;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+
+    let (tmp, config) = setup_test_memory();
+    let socket_path = tmp.path().join("ai.sock");
+    let listener = AISocketListener::new(socket_path.to_str().unwrap()).expect("bind socket");
+    // Owner-only permissions.
+    let mode = std::fs::metadata(&socket_path)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let mut adapter = AIAdapter::new(config).expect("Failed to create AI adapter");
+    std::thread::spawn(move || {
+        let _ = listener.listen(&mut adapter);
+    });
+
+    let mut stream = UnixStream::connect(&socket_path).expect("connect");
+    // Two sequential commands on one connection: read block 0, then root.
+    for cmd in [
+        AICommand::read(1, 0),
+        AICommand {
+            op_code: 4,
+            ..AICommand::default()
+        },
+    ] {
+        stream.write_all(&cmd.to_bytes()).unwrap();
+        let mut buf = [0u8; 256];
+        stream.read_exact(&mut buf).unwrap();
+        let response = AICommand::from_bytes(&buf);
+        assert_eq!(response.op_code, cmd.op_code);
+        if cmd.op_code == 4 {
+            assert!(response.payload[..32].iter().any(|b| *b != 0));
+        }
+    }
+    // Unknown op: error reply 255 with a readable message.
+    let cmd = AICommand {
+        op_code: 99,
+        ..AICommand::default()
+    };
+    stream.write_all(&cmd.to_bytes()).unwrap();
+    let mut buf = [0u8; 256];
+    stream.read_exact(&mut buf).unwrap();
+    let response = AICommand::from_bytes(&buf);
+    assert_eq!(response.op_code, 255);
+    let len = response.payload[0] as usize;
+    let msg = std::str::from_utf8(&response.payload[1..1 + len]).unwrap();
+    assert!(msg.contains("Unknown op_code"), "msg: {msg}");
+}

@@ -386,25 +386,44 @@ impl IntentPipeline {
         };
 
         // ─── T4: Growth jel ───────────────────────────
+        // Az irány a valódi Hebbian-driftből számolódik: az aktív blokkok
+        // energia-súlyozott drift-vektorainak átlaga, egységvektorra normálva.
+        // Ha az aktív blokkoknak még nincs driftjük, az irány őszintén
+        // (0, 0, 0) és a fázis UNDIRECTED — nem egy kitalált alapirány.
         let growth_signal = {
-            let active_blocks: Vec<(u32, f32)> = hebb
-                .activations
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.energy > 0.3)
-                .map(|(i, r)| (i as u32, r.energy))
-                .collect();
-            if !active_blocks.is_empty() {
+            let active: Vec<&crate::hebbian::ActivationRecord> =
+                hebb.activations.iter().filter(|r| r.energy > 0.3).collect();
+            if !active.is_empty() {
+                let (mut dx, mut dy, mut dz) = (0.0f64, 0.0f64, 0.0f64);
+                for rec in &active {
+                    let w = rec.energy as f64;
+                    dx += w * rec.drift_x as f64;
+                    dy += w * rec.drift_y as f64;
+                    dz += w * rec.drift_z as f64;
+                }
+                let norm = (dx * dx + dy * dy + dz * dz).sqrt();
+                let (direction, phase) = if norm > 1e-9 {
+                    ((dx / norm, dy / norm, dz / norm), "DIRECTED")
+                } else {
+                    ((0.0, 0.0, 0.0), "UNDIRECTED")
+                };
                 audit_chain.push(IntentAuditStep {
                     timestamp_ms: ts,
                     step: "MORPHOGENESIS".to_string(),
                     result: "gradient_computed".to_string(),
-                    data: format!("active_blocks={}", active_blocks.len()),
+                    data: format!(
+                        "active_blocks={}, direction=({:.3},{:.3},{:.3}), phase={}",
+                        active.len(),
+                        direction.0,
+                        direction.1,
+                        direction.2,
+                        phase
+                    ),
                 });
                 Some(GrowthSignal {
-                    direction: (0.0, 0.0, 1.0), // placeholder
-                    gradient_strength: active_blocks.len() as f64 / block_count as f64,
-                    phase: "SOLID".to_string(),
+                    direction,
+                    gradient_strength: (active.len() as f64 / block_count.max(1) as f64).min(1.0),
+                    phase: phase.to_string(),
                 })
             } else {
                 None
@@ -598,5 +617,51 @@ mod tests {
         assert_eq!(loaded.audit_log[0].candidate.strength, 0.5);
         assert_eq!(loaded.audit_log[0].audit_chain.len(), 1);
         assert_eq!(loaded.audit_log[0].audit_chain[0].step, "TEST");
+    }
+
+    #[test]
+    fn growth_direction_comes_from_real_drift() {
+        use crate::hebbian::{ActivationRecord, HebbianState};
+        let dir = tempfile::tempdir().unwrap();
+        let evidence = EvidenceLedger::load_or_init(dir.path());
+        let predictive = PredictiveCache::load_or_init(dir.path());
+        let absentia = AbsentiaState::load_or_init(dir.path());
+        let mut pipeline = IntentPipeline::new(Genome::default_hope());
+
+        let active = |energy: f32, drift: (f32, f32, f32)| ActivationRecord {
+            activation_count: 1,
+            last_activated_ms: 1,
+            drift_x: drift.0,
+            drift_y: drift.1,
+            drift_z: drift.2,
+            energy,
+            _pad: 0,
+        };
+
+        // Energy-weighted drift (1.0*(3,0,0) + 0.5*(0,4,0)) = (3,2,0),
+        // normalised — not the old (0,0,1) placeholder.
+        let hebb = HebbianState {
+            activations: vec![active(1.0, (3.0, 0.0, 0.0)), active(0.5, (0.0, 4.0, 0.0))],
+            coactivations: std::collections::HashMap::new(),
+            fingerprints: Vec::new(),
+        };
+        let intent = pipeline.generate_intent(&hebb, &evidence, &predictive, &absentia, 10);
+        let growth = intent.growth_signal.expect("growth signal");
+        let norm = (13.0f64).sqrt();
+        assert!((growth.direction.0 - 3.0 / norm).abs() < 1e-9);
+        assert!((growth.direction.1 - 2.0 / norm).abs() < 1e-9);
+        assert!(growth.direction.2.abs() < 1e-9);
+        assert_eq!(growth.phase, "DIRECTED");
+
+        // Active but no drift yet: honest zero direction, not a fake one.
+        let hebb = HebbianState {
+            activations: vec![active(1.0, (0.0, 0.0, 0.0))],
+            coactivations: std::collections::HashMap::new(),
+            fingerprints: Vec::new(),
+        };
+        let intent = pipeline.generate_intent(&hebb, &evidence, &predictive, &absentia, 10);
+        let growth = intent.growth_signal.expect("growth signal");
+        assert_eq!(growth.direction, (0.0, 0.0, 0.0));
+        assert_eq!(growth.phase, "UNDIRECTED");
     }
 }

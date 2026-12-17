@@ -121,11 +121,8 @@ pub fn rebuild_pending(
         } else {
             new_content
         };
-        let tmp = file_path.with_extension("txt.tmp");
-        fs::write(&tmp, &capped)
+        crate::atomic_write::write_atomic(&file_path, capped.as_bytes())
             .map_err(|e| format!("mirror write for layer {}: {}", layer_name, e))?;
-        fs::rename(&tmp, &file_path)
-            .map_err(|e| format!("mirror rename for layer {}: {}", layer_name, e))?;
     }
 
     // A later entry can trim an earlier pending entry out of the mirror.

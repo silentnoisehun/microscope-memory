@@ -1924,7 +1924,7 @@ fn apply_update_temporal_promotion(hits: &mut Vec<RankedHit>, query: &str) {
     // Short anchored fact promotion (2026-12-14, weekly-report diagnosis):
     // on a factual question the top ranks were long self-reflections and
     // their short sentence projections, while the short durable fact that
-    // answers sat at #5-#6 (the residence fact and the workplace fact).
+    // answers sat at #5-#6 (the residence fact, the workplace fact).
     // Length normalisation alone cannot fix that — a reflection's D4
     // sentence fragment is itself short. So, inside the already-shown
     // top 10 only, a short identity/long_term memory of importance >= 7

@@ -363,9 +363,7 @@ fn save_cache(path: &Path, cache: &PredictiveCache) -> Result<(), String> {
         }
     }
 
-    let tmp_path = path.with_extension("bin.tmp");
-    fs::write(&tmp_path, &buf).map_err(|e| e.to_string())?;
-    fs::rename(&tmp_path, path).map_err(|e| e.to_string())
+    crate::atomic_write::write_atomic(path, &buf)
 }
 
 fn load_cache(path: &Path) -> PredictiveCache {

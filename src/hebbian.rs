@@ -668,9 +668,9 @@ fn save_activations(output_dir: &Path, records: &[ActivationRecord]) -> Result<(
         buf.extend_from_slice(&(i as u32).to_le_bytes());
         encode_activation_record(&mut buf, &records[i]);
     }
-    let tmp_path = output_dir.join("activations.bin.tmp");
-    fs::write(&tmp_path, &buf).map_err(|e| format!("write activations.bin: {}", e))?;
-    fs::rename(&tmp_path, &path).map_err(|e| format!("rename activations.bin: {}", e))?;
+    // Egyedi tmp-név (atomic_write): párhuzamos recallok közös
+    // "activations.bin.tmp" neve egymás tmp-jét lophatta el.
+    crate::atomic_write::write_atomic(&path, &buf)?;
     // The base now contains every delta that was journalled.
     let _ = fs::remove_file(output_dir.join(DELTA_FILE));
     Ok(())
@@ -771,9 +771,9 @@ fn save_coactivations(
         buf.extend_from_slice(&pair.count.to_le_bytes());
         buf.extend_from_slice(&pair.last_ts_ms.to_le_bytes());
     }
-    let tmp_path = output_dir.join("coactivations.bin.tmp");
-    fs::write(&tmp_path, &buf).map_err(|e| format!("write coactivations.bin: {}", e))?;
-    fs::rename(&tmp_path, &path).map_err(|e| format!("rename coactivations.bin: {}", e))
+    // Egyedi tmp-név (atomic_write): minden tanuló recall újraírja,
+    // párhuzamos recall közös tmp-néven ütközött.
+    crate::atomic_write::write_atomic(&path, &buf)
 }
 
 fn load_fingerprints(output_dir: &Path) -> Vec<ActivationFingerprint> {
@@ -834,10 +834,11 @@ fn save_fingerprints(
     }
     // Atomic, like every other state file here. `File::create` truncated in
     // place, so a crash mid-write left a half-written mirror-neuron history
-    // that the next load would silently accept as the whole history.
-    let tmp_path = output_dir.join("fingerprints.bin.tmp");
-    fs::write(&tmp_path, &buf).map_err(|e| format!("write fingerprints.bin: {}", e))?;
-    fs::rename(&tmp_path, &path).map_err(|e| format!("rename fingerprints.bin: {}", e))
+    // that the next load would silently accept as the whole history. The tmp
+    // name is unique per save (atomic_write): every learning recall rewrites
+    // this file, and a shared tmp name let parallel recalls steal each
+    // other's tmp.
+    crate::atomic_write::write_atomic(&path, &buf)
 }
 
 // ─── Utilities ──────────────────────────────────────

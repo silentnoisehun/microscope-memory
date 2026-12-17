@@ -1629,6 +1629,15 @@ fn persist_to_layer_file(
     layer: &str,
     importance: u8,
 ) -> Result<(), String> {
+    // A réteg-tükör olvasás-módosítás-írás: zár nélkül két párhuzamos
+    // store (fő agent + cron), vagy egy store és a rebuild tükrözése
+    // (ami zár alatt fut) egymás bejegyzését írhatja felül — a rebuild
+    // utána az append logot is törli, így a veszteség végleges lehet.
+    // A hívó a store-zárat az embedding előtt már elengedte, ezért itt
+    // újra kell fogni, csak erre a rövid szakaszra. Ha a zár foglalt
+    // (pl. hosszú rebuild), a hiba a hívónál WARN: a bejegyzés az
+    // append logban marad, és a következő rebuild tükrözi.
+    let _lock = FileLock::acquire(config)?;
     let layers_dir = Path::new(&config.paths.layers_dir);
     let file_path = layers_dir.join(format!("{}.txt", layer));
     let mut content = String::new();
@@ -1671,9 +1680,8 @@ fn persist_to_layer_file(
         entries.drain(..start);
     }
     let result = entries.join("\n\n");
-    let tmp_path = file_path.with_extension("txt.tmp");
-    fs::write(&tmp_path, &result).map_err(|e| format!("write layer file: {}", e))?;
-    fs::rename(&tmp_path, &file_path).map_err(|e| format!("rename layer file: {}", e))?;
+    crate::atomic_write::write_atomic(&file_path, result.as_bytes())
+        .map_err(|e| format!("write layer file: {}", e))?;
     Ok(())
 }
 
@@ -2808,6 +2816,51 @@ mod tests {
         fs::write(&path, "4294967295:0").unwrap();
         assert!(FileLock::acquire_inner(&path, Duration::from_millis(100)).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "4294967295:0");
+    }
+
+    #[test]
+    fn concurrent_layer_persists_keep_every_entry() {
+        // Párhuzamos store-ok ugyanabba a rétegbe: zár nélkül az
+        // olvasás-módosítás-írás egymás bejegyzését írná felül.
+        let dir = tempfile::tempdir().unwrap();
+        let layers = dir.path().join("layers");
+        let output = dir.path().join("output");
+        fs::create_dir_all(&layers).unwrap();
+        fs::create_dir_all(&output).unwrap();
+        let mut config = Config::default();
+        config.paths.layers_dir = layers.to_string_lossy().to_string();
+        config.paths.output_dir = output.to_string_lossy().to_string();
+        config.index.layer_retention_entries = 0;
+
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let config = config.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..10 {
+                    persist_to_layer_file(&config, &format!("bejegyzes-{t}-{i}"), "long_term", 5)
+                        .unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let content = fs::read_to_string(layers.join("long_term.txt")).unwrap();
+        for t in 0..8 {
+            for i in 0..10 {
+                assert!(
+                    content.contains(&format!("bejegyzes-{t}-{i}")),
+                    "elveszett bejegyzés: {t}-{i}"
+                );
+            }
+        }
+        let leftovers: Vec<_> = fs::read_dir(&layers)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "tmp-maradvány: {leftovers:?}");
     }
 
     #[test]

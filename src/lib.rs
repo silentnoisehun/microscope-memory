@@ -3,6 +3,7 @@
 //! Re-exports core types and functions for integration tests and external use.
 
 pub mod archetype;
+pub mod atomic_write;
 pub mod attention;
 pub mod aware_graph;
 #[cfg(not(target_arch = "wasm32"))]

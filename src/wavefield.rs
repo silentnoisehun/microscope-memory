@@ -665,10 +665,28 @@ impl WaveField {
             buf.extend_from_slice(&ch.amplitude_target.to_le_bytes());
         }
         debug_assert_eq!(buf.len(), WAVE_STORE_SIZE);
-        let tmp = output_dir.join(format!("{WAVE_STORE_FILE_NAME}.tmp"));
-        fs::write(&tmp, &buf).map_err(|e| format!("write {WAVE_STORE_FILE_NAME}: {e}"))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("rename {WAVE_STORE_FILE_NAME}: {e}"))?;
-        Ok(())
+        // Egyedi tmp-név folyamatonként és mentésenként: párhuzamos
+        // recall/state-bus tick esetén a közös ".tmp" nevet az egyik
+        // folyamat rename-je elvitte a másik elől (rename ENOENT,
+        // 2026-12-16 14:19), és az írások össze is keveredhettek.
+        // Az utolsó rename nyer — az állapot így is egy mentésé.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = output_dir.join(format!(
+            "{WAVE_STORE_FILE_NAME}.tmp.{}-{seq}",
+            std::process::id()
+        ));
+        let result = fs::write(&tmp, &buf)
+            .map_err(|e| format!("write {WAVE_STORE_FILE_NAME}: {e}"))
+            .and_then(|()| {
+                fs::rename(&tmp, &path)
+                    .map_err(|e| format!("rename {WAVE_STORE_FILE_NAME}: {e}"))
+            });
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
     }
 
     /// Az összes megépített csatorna rezonanciája egy jelre.
@@ -945,6 +963,45 @@ mod tests {
         let fresh = WaveField::load_or_init(&dir);
         assert_eq!(fresh.tick_count, 0);
         assert!(WaveField::from_bytes(b"too short").is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn wave_store_concurrent_saves_do_not_steal_each_others_tmp() {
+        // Párhuzamos mentések ugyanabba a könyvtárba: közös tmp-névvel
+        // az egyik rename elvitte a másik tmp-jét (ENOENT). Egyedi
+        // tmp-névvel minden mentés sikerül, és a végső kapszula egy
+        // mentés teljes, érvényes állapota.
+        let dir = std::env::temp_dir().join("microscope-wavefield-concurrent-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(WAVE_STORE_FILE_NAME);
+        let _ = std::fs::remove_file(&path);
+        let handles: Vec<_> = (0..8u64)
+            .map(|n| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    let mut field = WaveField::new();
+                    for _ in 0..=n {
+                        field.tick(0.5);
+                    }
+                    for _ in 0..20 {
+                        field.save(&dir).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let back = WaveField::load_or_init(&dir);
+        assert!((1..=8).contains(&back.tick_count), "tick={}", back.tick_count);
+        // Nem marad tmp-szemét a könyvtárban.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "tmp leftovers: {leftovers:?}");
         let _ = std::fs::remove_file(&path);
     }
 

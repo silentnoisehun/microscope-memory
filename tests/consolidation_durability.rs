@@ -87,27 +87,34 @@ fn acknowledged_store_survives_failed_mirror_and_later_consolidations() {
 
 #[test]
 fn mirror_write_and_read_failures_preserve_log_and_index() {
-    for fail_read in [false, true] {
+    // Read failure: a directory at the target must not be treated as an
+    // empty mirror; log and index stay untouched.
+    {
         let (_tmp, config) = setup();
         let layers = Path::new(&config.paths.layers_dir);
         let output = Path::new(&config.paths.output_dir);
         store_memory(&config, "quartzember416", "long_term", 5).unwrap();
-        // Block either the temporary write or the mirror read. Directories
-        // make this deterministic even when run as root.
         let layer_file = layers.join("long_term.txt");
         fs::remove_file(&layer_file).unwrap();
-        if fail_read {
-            fs::create_dir(&layer_file).unwrap();
-        } else {
-            fs::create_dir(layers.join("long_term.txt.tmp")).unwrap();
-        }
+        fs::create_dir(&layer_file).unwrap();
         let log = fs::read(output.join("append.bin")).unwrap();
         let index = fs::read(output.join("microscope.bin")).unwrap();
         let err = build::rebuild_pending(&config, false, false).unwrap_err();
-        // A directory at the target must not be treated as an empty mirror.
         assert!(err.contains("mirror"), "{err}");
         assert_eq!(fs::read(output.join("append.bin")).unwrap(), log);
         assert_eq!(fs::read(output.join("microscope.bin")).unwrap(), index);
+        assert_find(&config, "quartzember416");
+    }
+
+    // A stale shared-name tmp directory no longer blocks the mirror write:
+    // atomic_write uses a unique tmp name per save (2026-12-17), so the
+    // consolidation completes and the marker survives.
+    {
+        let (_tmp, config) = setup();
+        let layers = Path::new(&config.paths.layers_dir);
+        store_memory(&config, "quartzember416", "long_term", 5).unwrap();
+        fs::create_dir(layers.join("long_term.txt.tmp")).unwrap();
+        build::rebuild_pending(&config, false, false).unwrap();
         assert_find(&config, "quartzember416");
     }
 }

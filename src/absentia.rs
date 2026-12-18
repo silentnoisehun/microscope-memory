@@ -148,10 +148,7 @@ impl AbsentiaState {
     pub fn save(&self, output_dir: &Path) -> Result<(), String> {
         let path = output_dir.join("absentia.bin");
         let data = self.encode();
-        let tmp = output_dir.join("absentia.bin.tmp");
-        std::fs::write(&tmp, &data).map_err(|e| format!("write absentia: {}", e))?;
-        std::fs::rename(&tmp, &path).map_err(|e| format!("rename absentia: {}", e))?;
-        Ok(())
+        crate::atomic_write::write_atomic(&path, &data)
     }
 
     /// Szkenneli a Hebbian állapotot és az Evidence ledgert hiányok után.

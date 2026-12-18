@@ -346,18 +346,12 @@ impl CognitiveMorphogenesisEngine {
         // Audit log
         let audit_path = output_dir.join("morphogenesis_audit.bin");
         let audit_data = encode_audit_log(&self.audit_log);
-        let tmp = output_dir.join("morphogenesis_audit.bin.tmp");
-        std::fs::write(&tmp, &audit_data).map_err(|e| format!("write audit: {}", e))?;
-        std::fs::rename(&tmp, &audit_path).map_err(|e| format!("rename audit: {}", e))?;
+        crate::atomic_write::write_atomic(&audit_path, &audit_data)?;
 
         // Metrics log
         let metrics_path = output_dir.join("morphogenesis_metrics.bin");
         let metrics_data = encode_metrics_log(&self.metrics_log);
-        let tmp2 = output_dir.join("morphogenesis_metrics.bin.tmp");
-        std::fs::write(&tmp2, &metrics_data).map_err(|e| format!("write metrics: {}", e))?;
-        std::fs::rename(&tmp2, &metrics_path).map_err(|e| format!("rename metrics: {}", e))?;
-
-        Ok(())
+        crate::atomic_write::write_atomic(&metrics_path, &metrics_data)
     }
 
     /// Egy teljes kognitív morfogenezis ciklus végrehajtása.

@@ -172,10 +172,7 @@ impl CodeGraph {
         buf.extend_from_slice(MAGIC);
         buf.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         buf.extend_from_slice(&encoded);
-        let tmp = path.with_extension("bin.tmp");
-        std::fs::write(&tmp, &buf).map_err(|e| format!("write code_graph.bin: {e}"))?;
-        std::fs::rename(&tmp, &path).map_err(|e| format!("rename code_graph.bin: {e}"))?;
-        Ok(())
+        crate::atomic_write::write_atomic(&path, &buf)
     }
 
     pub fn node_count(&self) -> usize {

@@ -529,9 +529,8 @@ impl Config {
     /// Saves the current config to a TOML file.
     pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<(), Box<dyn std::error::Error>> {
         let content = toml::to_string_pretty(self)?;
-        let tmp_path = path.as_ref().with_extension("toml.tmp");
-        fs::write(&tmp_path, &content)?;
-        fs::rename(&tmp_path, path.as_ref())?;
+        crate::atomic_write::write_atomic(path.as_ref(), content.as_bytes())
+            .map_err(std::io::Error::other)?;
         Ok(())
     }
 }

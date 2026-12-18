@@ -118,9 +118,7 @@ impl CuriosityState {
         for q in self.queries.iter().rev().take(MAX_CURIOSITY_QUERIES).rev() {
             buf.extend_from_slice(&q.to_bytes());
         }
-        let tmp_path = output_dir.join("curiosity.bin.tmp");
-        fs::write(&tmp_path, &buf).map_err(|e| format!("write curiosity.bin: {}", e))?;
-        fs::rename(&tmp_path, &path).map_err(|e| format!("rename curiosity.bin: {}", e))
+        crate::atomic_write::write_atomic(&path, &buf)
     }
 
     pub fn generate_queries(

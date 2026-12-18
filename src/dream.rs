@@ -528,10 +528,7 @@ fn write_meta_msc4(
     meta.extend_from_slice(merkle_root);
     meta.extend_from_slice(layers_hash);
 
-    let tmp = path.with_extension("bin.tmp");
-    fs::write(&tmp, &meta).map_err(|e| format!("write meta.bin: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("rename meta.bin: {e}"))?;
-    Ok(())
+    crate::atomic_write::write_atomic(path, &meta)
 }
 
 /// Build the depth table for a compacted block list.
@@ -673,10 +670,7 @@ fn merkle_leaves<'a>(headers: &[u8], data: &'a [u8]) -> Vec<&'a [u8]> {
 /// two disagreeing, and `verify` reports the mismatch as corruption.
 fn write_merkle_bin(output_dir: &Path, tree: &crate::merkle::MerkleTree) -> Result<(), String> {
     let path = output_dir.join("merkle.bin");
-    let tmp = output_dir.join("merkle.bin.tmp");
-    fs::write(&tmp, tree.to_bytes()).map_err(|e| format!("write merkle.bin: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("rename merkle.bin: {e}"))?;
-    Ok(())
+    crate::atomic_write::write_atomic(&path, &tree.to_bytes())
 }
 fn read_u64(b: &[u8], off: usize) -> u64 {
     u64::from_le_bytes(b[off..off + 8].try_into().unwrap())
@@ -838,12 +832,8 @@ pub fn forget_old_thoughts(output_dir: &Path, _block_count: usize) -> Result<u32
         }
     }
 
-    let hdr_tmp = output_dir.join("microscope.bin.tmp");
-    let dat_tmp = output_dir.join("data.bin.tmp");
-    fs::write(&hdr_tmp, &new_headers).map_err(|e| format!("write microscope.bin: {}", e))?;
-    fs::write(&dat_tmp, &new_data).map_err(|e| format!("write data.bin: {}", e))?;
-    fs::rename(&hdr_tmp, &hdr_path).map_err(|e| format!("rename microscope.bin: {}", e))?;
-    fs::rename(&dat_tmp, &dat_path).map_err(|e| format!("rename data.bin: {}", e))?;
+    crate::atomic_write::write_atomic(&hdr_path, &new_headers)?;
+    crate::atomic_write::write_atomic(&dat_path, &new_data)?;
 
     // Rebuild meta.bin in the canonical MSC4 layout.
     //
@@ -996,12 +986,8 @@ pub fn evict_over_capacity(
         }
     }
 
-    let hdr_tmp = output_dir.join("microscope.bin.tmp");
-    let dat_tmp = output_dir.join("data.bin.tmp");
-    fs::write(&hdr_tmp, &new_headers).map_err(|e| format!("write microscope.bin: {e}"))?;
-    fs::write(&dat_tmp, &new_data).map_err(|e| format!("write data.bin: {e}"))?;
-    fs::rename(&hdr_tmp, &hdr_path).map_err(|e| format!("rename microscope.bin: {e}"))?;
-    fs::rename(&dat_tmp, &dat_path).map_err(|e| format!("rename data.bin: {e}"))?;
+    crate::atomic_write::write_atomic(&hdr_path, &new_headers)?;
+    crate::atomic_write::write_atomic(&dat_path, &new_data)?;
 
     // Rebuild meta.bin in the canonical MSC4 layout. See forget_old_thoughts:
     // the 12-byte header this used to write shifted the depth table four
@@ -1050,10 +1036,7 @@ fn trim_embeddings(output_dir: &Path, keep_indices: &[usize]) -> Result<(), Stri
         let off = 12 + idx * dim * 4;
         out.extend_from_slice(&emb[off..off + dim * 4]);
     }
-    let tmp = output_dir.join("embeddings.bin.tmp");
-    fs::write(&tmp, &out).map_err(|e| format!("write embeddings.bin: {e}"))?;
-    fs::rename(&tmp, &emb_path).map_err(|e| format!("rename embeddings.bin: {e}"))?;
-    Ok(())
+    crate::atomic_write::write_atomic(&emb_path, &out)
 }
 
 /// Automatic importance promotion for frequently recalled blocks.
@@ -1147,9 +1130,7 @@ pub fn promote_recalled_blocks(
     for &(idx, new_imp) in &bumps {
         new_headers[idx * HEADER_SIZE + 48] = new_imp; // byte 48: importance (MSC4)
     }
-    let hdr_tmp = output_dir.join("microscope.bin.tmp");
-    fs::write(&hdr_tmp, &new_headers).map_err(|e| format!("write microscope.bin: {e}"))?;
-    fs::rename(&hdr_tmp, &hdr_path).map_err(|e| format!("rename microscope.bin: {e}"))?;
+    crate::atomic_write::write_atomic(&hdr_path, &new_headers)?;
 
     // Mirror the bumps into the layer source entries so rebuilds keep them.
     let dat_path = output_dir.join("data.bin");
@@ -1187,9 +1168,7 @@ pub fn promote_recalled_blocks(
         }
     }
     for (path, content) in &updated_files {
-        let tmp = path.with_extension("txt.tmp");
-        fs::write(&tmp, content).map_err(|e| format!("write layer file: {e}"))?;
-        fs::rename(&tmp, path).map_err(|e| format!("rename layer file: {e}"))?;
+        crate::atomic_write::write_atomic(path, content.as_bytes())?;
     }
 
     Ok(bumps.len() as u32)

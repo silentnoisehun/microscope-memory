@@ -706,6 +706,18 @@ pub fn record_supports(
     Ok(())
 }
 
+/// Parse a 32-character hexadecimal atom ID into its 16-byte representation.
+pub fn parse_atom_id_hex(value: &str) -> Option<[u8; 16]> {
+    if value.len() != 32 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
 /// Newest non-relation atom whose canonical statement equals `text`.
 pub fn find_atom_id_for_text(output_dir: &Path, text: &str) -> Option<[u8; 16]> {
     let ledger = AtomLedger::load(&output_dir.join("memory_atoms.bin"));

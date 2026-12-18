@@ -1430,16 +1430,7 @@ fn tool_store(config: &Config, args: &Value) -> Result<String, String> {
     ))
 }
 
-fn parse_atom_id_hex(value: &str) -> Option<[u8; 16]> {
-    if value.len() != 32 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut bytes = [0u8; 16];
-    for (i, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&value[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(bytes)
-}
+use crate::memory_atom::parse_atom_id_hex;
 
 fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
     let query = args

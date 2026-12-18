@@ -65,6 +65,12 @@ pub enum Cmd {
         /// Explicit 32-hex atom id that this memory supersedes.
         #[arg(long)]
         supersedes: Option<String>,
+        /// Comma-separated 32-hex atom ids supporting this derived
+        /// statement (summary/crystal/claim).  Recorded as claim-level
+        /// DerivedFrom support so revocation propagates honestly:
+        /// the derivative falls only when every support is inactive.
+        #[arg(long)]
+        supports: Option<String>,
         /// Documented justification (min 8 chars) for overriding an active
         /// commitment that forbids this store. The daily actor (`muse`) is
         /// not an authorized overrider by default; use `--actor guardian`
@@ -88,6 +94,19 @@ pub enum Cmd {
     /// bit-based read filters apply to indexes built before the bit
     /// existed. Idempotent; also rewrites the append log to APv4.
     MigrateReverie,
+    /// Revoke a memory atom by 32-hex id: it stays in the ledger for
+    /// audit but is no longer presented as fact, and derivatives
+    /// supported only by it become inactive too.
+    Revoke {
+        /// 32-hex atom id to revoke.
+        atom_id: String,
+        /// Why the statement is revoked (kept in the ledger).
+        #[arg(long, default_value = "revoked")]
+        reason: String,
+        /// Source label recorded in the revocation atom.
+        #[arg(long, default_value = "agent")]
+        source: String,
+    },
     /// Show timeline (chronological stores) by window
     Timeline {
         /// Time window: today, yesterday, last_N_days, since:YYYY-MM-DD,

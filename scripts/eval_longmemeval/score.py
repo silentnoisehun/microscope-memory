@@ -8,6 +8,49 @@ def dcg(rels, k):
     return sum((1.0 if r else 0.0) / math.log2(i + 2) for i, r in enumerate(rels[:k]))
 
 
+def per_question_ndcg10(data: dict):
+    """NDCG@10 per question_id, same rels/idcg definition as score_system."""
+    out = {}
+    for qid, rec in data.items():
+        gold_turns = set(rec["gold_turns"])
+        seen_t = set()
+        rels = []
+        for h in rec["hits"]:
+            tk = h.get("turn_key")
+            if tk is not None:
+                if tk in seen_t:
+                    continue
+                seen_t.add(tk)
+                rels.append(tk in gold_turns)
+            else:
+                rels.append(False)
+        idcg = dcg([True] * min(len(gold_turns), 10), 10)
+        out[qid] = (dcg(rels, 10) / idcg * 100.0) if idcg > 0 else 0.0
+    return out
+
+
+def paired_bootstrap_ci(eng_scores: dict, fa_scores: dict, resamples=10000, seed=42):
+    """Paired bootstrap 95% CI for the mean per-question NDCG@10 difference.
+
+    Deterministic (fixed seed). Returns (n, mean_diff, ci_low, ci_high).
+    """
+    import random
+
+    qids = sorted(set(eng_scores) & set(fa_scores))
+    diffs = [eng_scores[q] - fa_scores[q] for q in qids]
+    n = len(diffs)
+    if n == 0:
+        return 0, 0.0, 0.0, 0.0
+    rng = random.Random(seed)
+    means = []
+    for _ in range(resamples):
+        means.append(sum(diffs[rng.randrange(n)] for _ in range(n)) / n)
+    means.sort()
+    lo = means[int(0.025 * resamples)]
+    hi = means[min(resamples - 1, int(0.975 * resamples))]
+    return n, sum(diffs) / n, lo, hi
+
+
 def score_system(data: dict):
     by_type = {}
     for rec in data.values():
@@ -98,6 +141,32 @@ def main():
     abs_e = [v for v in eng_raw.values() if v.get("is_abstention")]
     if abs_e:
         print(f"Abstention (n={len(abs_e)}): evaluated separately (gold_turns=0)")
+
+    if fa_na:
+        eng_pq = per_question_ndcg10(eng_na)
+        fa_pq = per_question_ndcg10(fa_na)
+        n, mean_diff, lo, hi = paired_bootstrap_ci(eng_pq, fa_pq)
+        print(
+            f"Paired NDCG@10 difference (Microscope - FAISS), n={n}: "
+            f"{mean_diff:+.2f} points, bootstrap 95% CI [{lo:+.2f}, {hi:+.2f}] "
+            f"(10000 resamples, seed=42)"
+        )
+        out_path = Path(sys.argv[1]).with_name("per_question_ndcg10.json")
+        out_path.write_text(
+            json.dumps(
+                {
+                    "n": n,
+                    "mean_diff": mean_diff,
+                    "ci95": [lo, hi],
+                    "microscope": eng_pq,
+                    "faiss": fa_pq,
+                },
+                ensure_ascii=False,
+                indent=1,
+            ),
+            encoding="utf-8",
+        )
+        print(f"Per-question NDCG@10 written to {out_path}")
 
 
 if __name__ == "__main__":

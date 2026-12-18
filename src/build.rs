@@ -783,6 +783,19 @@ fn build_inner(
     }
 
     // ═══ DEPTH 2: Clusters (5 items each) ═══
+    // Limitation (2026-12-18, reviewed for atomic provenance):
+    // depth-1/2 cluster summaries are index navigation blocks rebuilt
+    // from layer texts on every build, not ledger statements.  The
+    // parent texts are known here, but recording a derived atom per
+    // cluster on every rebuild would append a fresh ledger record
+    // each build for a text that is regenerated anyway (and whose
+    // previews truncate parents to 40 chars, so it is not a claim
+    // about them).  They therefore carry no `DerivedFrom` records;
+    // a revoked parent is filtered at recall/auto-context time by
+    // the atom ledger, and the cluster text itself is regenerated
+    // without it on the next rebuild.  Archetypes and thought
+    // crystals, which persist across rebuilds, do carry atom-level
+    // provenance (see archetype.rs / thought_graph.rs).
     let _depth2_start = blocks.len();
     let mut depth2_layer_offsets: Vec<(usize, usize)> = Vec::new(); // (start_in_blocks, count)
     for (li, (name, texts)) in layer_texts.iter().enumerate() {

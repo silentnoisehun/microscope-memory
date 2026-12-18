@@ -572,9 +572,7 @@ pub fn collapse_contained_hits(hits: Vec<RankedHit>) -> Vec<RankedHit> {
         // they neither cover a memory nor get covered by one here,
         // so collapse can never hand them a memory's slot.
         fn is_structural_text(text: &str) -> bool {
-            is_summary_chunk(text)
-                || link_endpoints(text).is_some()
-                || is_link_fragment_text(text)
+            is_summary_chunk(text) || link_endpoints(text).is_some() || is_link_fragment_text(text)
         }
         if kept.len() < 1000 && !is_structural_text(&hit.text) {
             // One pass over the kept head, both directions: already
@@ -583,9 +581,7 @@ pub fn collapse_contained_hits(hits: Vec<RankedHit>) -> Vec<RankedHit> {
             // the shorter kept statements this one contains.
             let mut covered: Vec<usize> = Vec::new();
             let mut is_covered = false;
-            for (pos, (kept_hit, kept_text)) in
-                kept.iter().zip(&kept_canonical).enumerate()
-            {
+            for (pos, (kept_hit, kept_text)) in kept.iter().zip(&kept_canonical).enumerate() {
                 if is_structural_text(&kept_hit.text) {
                     continue;
                 }
@@ -651,20 +647,14 @@ pub fn collapse_contained_hits(hits: Vec<RankedHit>) -> Vec<RankedHit> {
 /// `collapse_contained_hits`. The caller supplies the
 /// parent lookup and is responsible for depth and reverie checks,
 /// so a dream sentence can never pull its parent into fact recall.
-pub fn promote_sentence_hits_to_parents<F>(
-    hits: Vec<RankedHit>,
-    parent_of: F,
-) -> Vec<RankedHit>
+pub fn promote_sentence_hits_to_parents<F>(hits: Vec<RankedHit>, parent_of: F) -> Vec<RankedHit>
 where
     F: Fn(usize) -> Option<RankedHit>,
 {
     fn is_structural_text(text: &str) -> bool {
-        is_summary_chunk(text)
-            || link_endpoints(text).is_some()
-            || is_link_fragment_text(text)
+        is_summary_chunk(text) || link_endpoints(text).is_some() || is_link_fragment_text(text)
     }
-    let mut emitted: std::collections::HashSet<MemoryId> =
-        std::collections::HashSet::new();
+    let mut emitted: std::collections::HashSet<MemoryId> = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(hits.len());
     for hit in hits {
         let parent = match hit.id {
@@ -674,8 +664,7 @@ where
                         && !is_structural_text(&parent.text)
                         && parent.text.len() > hit.text.len()
                         && canonical_result_text(&parent.text).contains(
-                            canonical_result_text(&hit.text)
-                                .trim_end_matches(['.', '!', '?']),
+                            canonical_result_text(&hit.text).trim_end_matches(['.', '!', '?']),
                         )
                 })
             }
@@ -1018,7 +1007,7 @@ pub fn rank_candidates(
         out.push(RankedHit {
             id: MemoryId::Main(index),
             distance,
-            text: text.to_string(),
+            text: atom_ledger.redact_inactive_claims(text),
             layer_id: header.layer_id,
             importance: header.importance,
         });
@@ -1082,7 +1071,7 @@ pub fn rank_candidates(
         out.push(RankedHit {
             id: MemoryId::Append(index),
             distance,
-            text: entry.text.clone(),
+            text: atom_ledger.redact_inactive_claims(&entry.text),
             layer_id: entry.layer_id,
             importance: entry.importance,
         });
@@ -1426,11 +1415,7 @@ fn token_prefix_match(a: &str, b: &str) -> bool {
     {
         return true;
     }
-    let common = a
-        .chars()
-        .zip(b.chars())
-        .take_while(|(x, y)| x == y)
-        .count();
+    let common = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
     let shorter = a.chars().count().min(b.chars().count());
     common >= 6 && common * 4 >= shorter * 3
 }
@@ -1575,29 +1560,70 @@ fn is_update_statement(text: &str) -> bool {
 /// not dataset words.
 const TOPIC_GROUPS: &[&[&str]] = &[
     &[
-        "foglalkozás", "foglalkozása", "hivatás", "szakma", "karrier", "munkahely", "munkahelye", "dolgozik", "állás",
-        "munkája", "job", "work", "works", "occupation", "profession",
+        "foglalkozás",
+        "foglalkozása",
+        "hivatás",
+        "szakma",
+        "karrier",
+        "munkahely",
+        "munkahelye",
+        "dolgozik",
+        "állás",
+        "munkája",
+        "job",
+        "work",
+        "works",
+        "occupation",
+        "profession",
     ],
     &[
-        "lakik", "lakás", "lakóhely", "költözött", "költözés", "él", "otthon", "lives", "living",
-        "home", "moved", "address", "cím",
+        "lakik",
+        "lakás",
+        "lakóhely",
+        "költözött",
+        "költözés",
+        "él",
+        "otthon",
+        "lives",
+        "living",
+        "home",
+        "moved",
+        "address",
+        "cím",
     ],
     &[
-        "jár", "közlekedik", "utazik", "bicikli", "villamos", "autó", "busz", "vonat",
-        "commute", "travels", "bike", "tram", "car",
+        "jár",
+        "közlekedik",
+        "utazik",
+        "bicikli",
+        "villamos",
+        "autó",
+        "busz",
+        "vonat",
+        "commute",
+        "travels",
+        "bike",
+        "tram",
+        "car",
     ],
     &[
-        "érték", "értéke", "fontos", "cél", "célja", "hisz", "value", "values", "goal",
-        "matters", "believes",
+        "érték", "értéke", "fontos", "cél", "célja", "hisz", "value", "values", "goal", "matters",
+        "believes",
     ],
     &[
-        "allergia", "allergiás", "betegség", "egészség", "gyógyszer", "allergy",
-        "allergic", "illness", "health",
+        "allergia",
+        "allergiás",
+        "betegség",
+        "egészség",
+        "gyógyszer",
+        "allergy",
+        "allergic",
+        "illness",
+        "health",
     ],
     &["ígéret", "megígérte", "ígérte", "promise", "promised"],
     &[
-        "fél", "félelem", "boldog", "szomorú", "érzelem", "afraid", "happy", "sad",
-        "fear",
+        "fél", "félelem", "boldog", "szomorú", "érzelem", "afraid", "happy", "sad", "fear",
     ],
 ];
 
@@ -1753,8 +1779,16 @@ fn apply_update_temporal_promotion(hits: &mut Vec<RankedHit>, query: &str) {
     let historical_query = query_tokens.iter().any(|t| {
         matches!(
             t.as_str(),
-            "régen" | "korábban" | "egykor" | "volt" | "előtt" | "formerly" | "previously"
-                | "used" | "mikor" | "when"
+            "régen"
+                | "korábban"
+                | "egykor"
+                | "volt"
+                | "előtt"
+                | "formerly"
+                | "previously"
+                | "used"
+                | "mikor"
+                | "when"
         )
     }) || contains_year(query);
     let current_query = !historical_query;
@@ -1831,15 +1865,17 @@ fn apply_update_temporal_promotion(hits: &mut Vec<RankedHit>, query: &str) {
                         .any(|word| token_prefix_match(token, word))
             });
             let negated_named = negated.as_ref().is_some_and(|negated| {
-                negated.iter().any(|token| {
-                    query_tokens
-                        .iter()
-                        .any(|q| token_prefix_match(token, q))
-                })
+                negated
+                    .iter()
+                    .any(|token| query_tokens.iter().any(|q| token_prefix_match(token, q)))
             });
             let relevant =
                 shared_content || negated_named || topic_match(&query_tokens, &hits[pos].text);
-            if relevant && (!old_positions.is_empty() || topic_match(&query_tokens, &hits[pos].text) || shared_content) {
+            if relevant
+                && (!old_positions.is_empty()
+                    || topic_match(&query_tokens, &hits[pos].text)
+                    || shared_content)
+            {
                 updates.push((pos, old_positions));
             }
         }
@@ -1860,9 +1896,7 @@ fn apply_update_temporal_promotion(hits: &mut Vec<RankedHit>, query: &str) {
                 }
             }
             let mut order: Vec<usize> = promoted.clone();
-            order.extend(
-                (0..window).filter(|pos| !promoted.contains(pos) && !stale.contains(pos)),
-            );
+            order.extend((0..window).filter(|pos| !promoted.contains(pos) && !stale.contains(pos)));
             order.extend(stale.iter().copied());
             reorder_top_n(hits, order, window);
         }
@@ -1936,9 +1970,25 @@ fn apply_update_temporal_promotion(hits: &mut Vec<RankedHit>, query: &str) {
     // MICROSCOPE_FACT_BOOST=0 for measurement.
     if !when_query && !historical_query && sweep_f32("MICROSCOPE_FACT_BOOST", 1.0) != 0.0 {
         const GENERIC: &[&str] = &[
-            "szabály", "memória", "microscope", "memory", "máté", "róbert", "mira",
-            "jelenleg", "most", "hol", "milyen", "miért", "hogyan", "the", "what",
-            "where", "does", "rule", "rules",
+            "szabály",
+            "memória",
+            "microscope",
+            "memory",
+            "máté",
+            "róbert",
+            "mira",
+            "jelenleg",
+            "most",
+            "hol",
+            "milyen",
+            "miért",
+            "hogyan",
+            "the",
+            "what",
+            "where",
+            "does",
+            "rule",
+            "rules",
         ];
         let proper_names: Vec<String> = query
             .split(|ch: char| !ch.is_alphanumeric())
@@ -2026,10 +2076,43 @@ fn should_abstain(
         return false;
     }
     const STOPWORDS: &[&str] = &[
-        "mi", "mit", "melyik", "milyen", "hány", "mennyi", "hogyan", "miért", "mikor",
-        "hol", "hova", "honnan", "ki", "kit", "kinek", "mitől", "mivel", "van", "volt",
-        "neve", "hívják", "the", "what", "which", "how", "many", "does", "did", "name",
-        "called", "jelenleg", "most", "mostanában", "még", "továbbra", "still", "now",
+        "mi",
+        "mit",
+        "melyik",
+        "milyen",
+        "hány",
+        "mennyi",
+        "hogyan",
+        "miért",
+        "mikor",
+        "hol",
+        "hova",
+        "honnan",
+        "ki",
+        "kit",
+        "kinek",
+        "mitől",
+        "mivel",
+        "van",
+        "volt",
+        "neve",
+        "hívják",
+        "the",
+        "what",
+        "which",
+        "how",
+        "many",
+        "does",
+        "did",
+        "name",
+        "called",
+        "jelenleg",
+        "most",
+        "mostanában",
+        "még",
+        "továbbra",
+        "still",
+        "now",
     ];
     let query_tokens: Vec<String> = word_tokens(query)
         .into_iter()
@@ -2043,11 +2126,7 @@ fn should_abstain(
         .take(30)
         .flat_map(|hit| word_tokens(&hit.text))
         .collect();
-    let in_hits = |token: &String| {
-        hit_words
-            .iter()
-            .any(|word| token_prefix_match(token, word))
-    };
+    let in_hits = |token: &String| hit_words.iter().any(|word| token_prefix_match(token, word));
     let in_topic = |token: &String| {
         TOPIC_GROUPS
             .iter()
@@ -2463,9 +2542,8 @@ mod tests {
             hit_layer(0.1, 71, "Anna és Péter együtt vannak.", 255, 5),
             hit_layer(0.2, 72, "Egy másik, független emlék szövege itt.", 255, 0),
         ];
-        let promoted = promote_sentence_hits_to_parents(hits, |idx| {
-            (idx == 71).then(|| parent.clone())
-        });
+        let promoted =
+            promote_sentence_hits_to_parents(hits, |idx| (idx == 71).then(|| parent.clone()));
         assert_eq!(promoted.len(), 2);
         assert_eq!(promoted[0].id, MemoryId::Main(70));
         assert_eq!(promoted[0].distance, 0.1);
@@ -2583,11 +2661,7 @@ mod tests {
                 "LINK: [Valós emlék] <-> [Másik emlék] via 'kérdés'",
             ),
             hit(0.3, 52, "LINK: [] <-> [] via 'kérdés'"),
-            hit(
-                0.4,
-                53,
-                "Emlék, ami LINK: [A] <-> [A] via 'x' alakot idéz.",
-            ),
+            hit(0.4, 53, "Emlék, ami LINK: [A] <-> [A] via 'x' alakot idéz."),
         ];
         demote_degenerate_link_hits(&mut hits);
         assert!(hits[0].distance > 10.0, "self LINK must be demoted");
@@ -2616,11 +2690,7 @@ mod tests {
                 72,
                 "LINK: [Valós emlék] <-> [Másik emlék] via 'kérdés'",
             ),
-            hit(
-                0.4,
-                73,
-                "Emlék, ami a [session] 0 elem. helyőrzőt említi.",
-            ),
+            hit(0.4, 73, "Emlék, ami a [session] 0 elem. helyőrzőt említi."),
         ];
         demote_degenerate_link_hits(&mut hits);
         assert!(hits[0].distance > 10.0, "placeholder LINK must be demoted");
@@ -2634,8 +2704,16 @@ mod tests {
         let mut hits = vec![
             hit(0.1, 80, "] via 'Muse deep memory test'"),
             hit(0.2, 81, "] <-> [Másik emlék] via 'kérdés'"),
-            hit(0.3, 82, "LINK: [Valós emlék] <-> [Másik emlék] via 'kérdés'"),
-            hit(0.4, 83, "[Napi hírek 2026-12-14] Tanulság: a mutató nem tartalom."),
+            hit(
+                0.3,
+                82,
+                "LINK: [Valós emlék] <-> [Másik emlék] via 'kérdés'",
+            ),
+            hit(
+                0.4,
+                83,
+                "[Napi hírek 2026-12-14] Tanulság: a mutató nem tartalom.",
+            ),
             hit(0.5, 84, "Emlék, ami a ] via 'x' töredéket említi."),
             // D4 head of a LINK, truncated inside the second endpoint:
             // no `] via ...`, so it is not a parseable LINK, but it is
@@ -2739,7 +2817,11 @@ mod tests {
         // memory. Neither degenerate nor redundant rules catch it;
         // the LINK itself must leave the head, memories stay.
         let mut hits = vec![
-            hit(0.1, 90, "Róbert és Muse együtt vannak. Ezt sosem szabad elfelejteni."),
+            hit(
+                0.1,
+                90,
+                "Róbert és Muse együtt vannak. Ezt sosem szabad elfelejteni.",
+            ),
             hit(
                 0.2,
                 91,
@@ -2949,15 +3031,33 @@ mod tests {
         let reflections = crate::layer_to_id("reflections");
         // Shared word is generic ("szabály") -> no promotion.
         let mut hits = vec![
-            hit_layer(0.91, 0, "Önreflexió a szabályokról és a csendről.", reflections, 6),
-            hit_layer(0.92, 1, "A kereső szabály: három adatbázis egyezése kell.", identity, 7),
+            hit_layer(
+                0.91,
+                0,
+                "Önreflexió a szabályokról és a csendről.",
+                reflections,
+                6,
+            ),
+            hit_layer(
+                0.92,
+                1,
+                "A kereső szabály: három adatbázis egyezése kell.",
+                identity,
+                7,
+            ),
             hit_layer(0.93, 2, "Másik gondolat a rendről.", reflections, 6),
         ];
         apply_update_temporal_promotion(&mut hits, "Mi a szabály az embeddingekről?");
         assert!(hits[0].text.contains("Önreflexió"), "got: {}", hits[0].text);
         // Low-importance fact -> no promotion.
         let mut hits = vec![
-            hit_layer(0.91, 0, "Önreflexió: a csend dönt helyettünk.", reflections, 6),
+            hit_layer(
+                0.91,
+                0,
+                "Önreflexió: a csend dönt helyettünk.",
+                reflections,
+                6,
+            ),
             hit_layer(0.92, 1, "Amit szeretek: a horgonyt.", reflections, 6),
             hit_layer(0.93, 2, "Réka Pécsen lakik.", identity, 5),
             hit_layer(0.94, 3, "Réka kedvenc évszaka az ősz.", identity, 7),
@@ -2975,14 +3075,22 @@ mod tests {
         let mut hits = vec![
             hit(0.80, 0, "Réka Szegeden lakik egy kis lakásban."),
             hit(0.82, 1, "Réka kedvenc évszaka az ősz."),
-            hit(0.84, 2, "Réka Budapestre költözött, a Szeged helyett most a fővárosban él."),
+            hit(
+                0.84,
+                2,
+                "Réka Budapestre költözött, a Szeged helyett most a fővárosban él.",
+            ),
         ];
         apply_update_temporal_promotion(&mut hits, "Hol lakik Réka?");
         assert!(hits[0].text.contains("Budapestre"), "got: {}", hits[0].text);
 
         let mut hits = vec![
             hit(0.80, 0, "Réka minden csütörtök este kóruspróbára jár."),
-            hit(0.82, 1, "Réka abbahagyta a kóruspróbákat, inkább úszni jár."),
+            hit(
+                0.82,
+                1,
+                "Réka abbahagyta a kóruspróbákat, inkább úszni jár.",
+            ),
         ];
         apply_update_temporal_promotion(&mut hits, "Jár még Réka kóruspróbára?");
         assert!(hits[0].text.contains("abbahagyta"), "got: {}", hits[0].text);
@@ -2992,7 +3100,11 @@ mod tests {
     fn historical_query_does_not_promote_update() {
         let mut hits = vec![
             hit(0.80, 0, "Réka Szegeden lakik egy kis lakásban."),
-            hit(0.82, 1, "Réka Budapestre költözött, a Szeged helyett most a fővárosban él."),
+            hit(
+                0.82,
+                1,
+                "Réka Budapestre költözött, a Szeged helyett most a fővárosban él.",
+            ),
         ];
         apply_update_temporal_promotion(&mut hits, "Hol lakott Réka régen?");
         assert!(hits[0].text.contains("Szegeden"), "got: {}", hits[0].text);
@@ -3014,7 +3126,11 @@ mod tests {
             hit(0.86, 3, "Réka kedvenc évszaka az ősz."),
         ];
         apply_update_temporal_promotion(&mut hits, "Ki Bence?");
-        assert!(hits[0].text.contains("párja Bence"), "got: {}", hits[0].text);
+        assert!(
+            hits[0].text.contains("párja Bence"),
+            "got: {}",
+            hits[0].text
+        );
     }
 
     #[test]
@@ -3024,10 +3140,18 @@ mod tests {
         let mut hits = vec![
             hit(0.80, 0, "Réka Pécsen lakik, a folyó közelében."),
             hit(0.82, 1, "Réka könyvtárosként dolgozik."),
-            hit(0.84, 2, "Réka választása: a kulcsot ki kell venni, 401 helyett 200-at ad."),
+            hit(
+                0.84,
+                2,
+                "Réka választása: a kulcsot ki kell venni, 401 helyett 200-at ad.",
+            ),
         ];
         apply_update_temporal_promotion(&mut hits, "Hol lakik Réka és hol dolgozik most?");
-        assert!(hits[0].text.contains("Pécsen lakik"), "got: {}", hits[0].text);
+        assert!(
+            hits[0].text.contains("Pécsen lakik"),
+            "got: {}",
+            hits[0].text
+        );
         assert!(hits[2].text.contains("401"), "got: {}", hits[2].text);
     }
 
@@ -3048,7 +3172,11 @@ mod tests {
         assert!(hits[0].text.contains("Pécsen"), "got: {}", hits[0].text);
         // The partner fact shares only "Réka" with the negated
         // segment: it stays near the front, not exiled to the tail.
-        assert!(hits[1].text.contains("párja Bence"), "got: {}", hits[1].text);
+        assert!(
+            hits[1].text.contains("párja Bence"),
+            "got: {}",
+            hits[1].text
+        );
     }
 
     #[test]
@@ -3058,10 +3186,18 @@ mod tests {
         let mut hits = vec![
             hit(0.80, 0, "Réka kedvenc évszaka az ősz."),
             hit(0.82, 1, "Réka ápolónőként dolgozik egy kórházban."),
-            hit(0.90, 2, "Réka új munkahelye egy magánklinika, ahol szakasszisztensként dolgozik."),
+            hit(
+                0.90,
+                2,
+                "Réka új munkahelye egy magánklinika, ahol szakasszisztensként dolgozik.",
+            ),
         ];
         apply_update_temporal_promotion(&mut hits, "Mi Réka foglalkozása jelenleg?");
-        assert!(hits[0].text.contains("magánklinika"), "got: {}", hits[0].text);
+        assert!(
+            hits[0].text.contains("magánklinika"),
+            "got: {}",
+            hits[0].text
+        );
     }
 
     #[test]

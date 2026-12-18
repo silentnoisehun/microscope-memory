@@ -571,7 +571,10 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
             confidence * 100.0
         );
         (
-            cached_blocks.iter().copied().collect::<std::collections::HashSet<u32>>(),
+            cached_blocks
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<u32>>(),
             boost,
         )
     });
@@ -800,7 +803,17 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
             .unwrap_or(0);
         thought_graph.record_recall(qh, &activated, dominant_layer);
         let result_block_ids: Vec<u32> = activated.iter().map(|&(idx, _)| idx).collect();
-        thought_graph.update_pattern_blocks(qh, &result_block_ids);
+        let result_texts: Vec<String> = result_block_ids
+            .iter()
+            .map(|&idx| reader.text(idx as usize).to_string())
+            .collect();
+        thought_graph.update_pattern_blocks_with_provenance(
+            output_dir,
+            &config.project_id.0,
+            qh,
+            &result_block_ids,
+            &result_texts,
+        );
         thought_graph.detect_patterns();
 
         // Predictive cache: evaluate prediction accuracy and predict next
@@ -4511,6 +4524,7 @@ async fn async_main() {
             source,
             confidence,
             supersedes,
+            supports,
             override_justification,
             actor,
             reverie,
@@ -4561,16 +4575,38 @@ async fn async_main() {
                 let kind = microscope_memory::memory_atom::AtomKind::parse(&kind)
                     .unwrap_or(microscope_memory::memory_atom::AtomKind::Observation);
                 let supersedes_id = supersedes.as_deref().and_then(parse_atom_id_hex);
-                let atom = match microscope_memory::memory_atom::record_atom(
-                    Path::new(&config.paths.output_dir),
-                    &config.project_id.0,
-                    &text,
-                    kind,
-                    subject.as_deref().unwrap_or(""),
-                    &source,
-                    confidence,
-                    supersedes_id,
-                ) {
+                let support_ids: Vec<[u8; 16]> = supports
+                    .as_deref()
+                    .map(|list| {
+                        list.split(',')
+                            .filter_map(|id| parse_atom_id_hex(id.trim()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let atom_result = if support_ids.is_empty() {
+                    microscope_memory::memory_atom::record_atom(
+                        Path::new(&config.paths.output_dir),
+                        &config.project_id.0,
+                        &text,
+                        kind,
+                        subject.as_deref().unwrap_or(""),
+                        &source,
+                        confidence,
+                        supersedes_id,
+                    )
+                } else {
+                    microscope_memory::memory_atom::record_derived(
+                        Path::new(&config.paths.output_dir),
+                        &config.project_id.0,
+                        &text,
+                        kind,
+                        subject.as_deref().unwrap_or(""),
+                        &source,
+                        confidence,
+                        &support_ids,
+                    )
+                };
+                let atom = match atom_result {
                     Ok(a) => a,
                     Err(e) => {
                         eprintln!("  {} memory atom: {}", "ERR".red(), e);
@@ -4641,6 +4677,34 @@ async fn async_main() {
                     }
                 }
             } // if !reverie: no atom, no emotion episode for a dream
+        }
+        Cmd::Revoke {
+            atom_id,
+            reason,
+            source,
+        } => {
+            let Some(target) = parse_atom_id_hex(&atom_id) else {
+                eprintln!("  {} revoke: atom id must be 32 hex chars", "ERR".red());
+                std::process::exit(1);
+            };
+            match microscope_memory::memory_atom::record_revocation(
+                Path::new(&config.paths.output_dir),
+                &config.project_id.0,
+                target,
+                &source,
+                &reason,
+            ) {
+                Ok(atom) => println!(
+                    "  {} revoked {} (record {})",
+                    "REVOKE".cyan().bold(),
+                    atom_id,
+                    atom.id_hex()
+                ),
+                Err(e) => {
+                    eprintln!("  {} revoke: {}", "ERR".red(), e);
+                    std::process::exit(1);
+                }
+            }
         }
         Cmd::MigrateReverie => match crate::reader::migrate_reverie(&config) {
             Ok(outcome) => {
@@ -5585,19 +5649,22 @@ async fn async_main() {
             };
             match action {
                 CompanionAction::Register { id, task } => {
-                    let mut ledger = comp::load_ledger(&output_dir);
-                    match comp::register(&mut ledger, &id, &task, comp::now_ms()) {
-                        Ok(slot) => {
-                            if let Err(e) = comp::save_ledger(&output_dir, &mut ledger) {
-                                eprintln!("companions register: save failed: {e}");
-                                std::process::exit(1);
-                            }
+                    // Zárolt betöltés-módosítás-mentés: két egyidejű
+                    // író nem tünteti el egymás bejegyzését.
+                    match comp::update_ledger(&output_dir, |ledger| {
+                        comp::register(ledger, &id, &task, comp::now_ms()).map(|slot| (slot, true))
+                    }) {
+                        Ok((slot, ledger)) => {
                             sync(&ledger);
                             println!("companions registered id={id} slot={slot} task={task:?}");
                         }
-                        Err(e) => {
+                        Err(comp::LedgerUpdateError::Rejected(e)) => {
                             eprintln!("companions register failed: {e}");
                             std::process::exit(2);
+                        }
+                        Err(comp::LedgerUpdateError::Io(e)) => {
+                            eprintln!("companions register: save failed: {e}");
+                            std::process::exit(1);
                         }
                     }
                 }
@@ -5615,21 +5682,19 @@ async fn async_main() {
                             std::process::exit(2);
                         }
                     };
-                    let mut ledger = comp::load_ledger(&output_dir);
-                    match comp::heartbeat(
-                        &mut ledger,
-                        &id,
-                        st,
-                        progress,
-                        finding.as_deref(),
-                        error.as_deref(),
-                        comp::now_ms(),
-                    ) {
-                        Ok(directive) => {
-                            if let Err(e) = comp::save_ledger(&output_dir, &mut ledger) {
-                                eprintln!("companions heartbeat: save failed: {e}");
-                                std::process::exit(1);
-                            }
+                    match comp::update_ledger(&output_dir, |ledger| {
+                        comp::heartbeat(
+                            ledger,
+                            &id,
+                            st,
+                            progress,
+                            finding.as_deref(),
+                            error.as_deref(),
+                            comp::now_ms(),
+                        )
+                        .map(|directive| (directive, true))
+                    }) {
+                        Ok((directive, ledger)) => {
                             sync(&ledger);
                             println!(
                                 "companions heartbeat id={id} status={st} progress={:.2}",
@@ -5646,9 +5711,13 @@ async fn async_main() {
                                 None => println!("DIRECTIVE none"),
                             }
                         }
-                        Err(e) => {
+                        Err(comp::LedgerUpdateError::Rejected(e)) => {
                             eprintln!("companions heartbeat failed: {e}");
                             std::process::exit(2);
+                        }
+                        Err(comp::LedgerUpdateError::Io(e)) => {
+                            eprintln!("companions heartbeat: save failed: {e}");
+                            std::process::exit(1);
                         }
                     }
                 }
@@ -5715,37 +5784,47 @@ async fn async_main() {
                     }
                 }
                 CompanionAction::Direct { id, kind, text } => {
-                    let mut ledger = comp::load_ledger(&output_dir);
-                    match comp::direct(&mut ledger, &id, &kind, &text, comp::now_ms()) {
-                        Ok(seq) => {
-                            if let Err(e) = comp::save_ledger(&output_dir, &mut ledger) {
-                                eprintln!("companions direct: save failed: {e}");
-                                std::process::exit(1);
-                            }
+                    match comp::update_ledger(&output_dir, |ledger| {
+                        comp::direct(ledger, &id, &kind, &text, comp::now_ms())
+                            .map(|seq| (seq, true))
+                    }) {
+                        Ok((seq, ledger)) => {
                             sync(&ledger);
                             println!(
                                 "companions directive id={id} seq={seq} kind={kind} text={text:?} (delivered on the companion's next heartbeat — polling, not push)"
                             );
                         }
-                        Err(e) => {
+                        Err(comp::LedgerUpdateError::Rejected(e)) => {
                             eprintln!("companions direct failed: {e}");
                             std::process::exit(2);
+                        }
+                        Err(comp::LedgerUpdateError::Io(e)) => {
+                            eprintln!("companions direct: save failed: {e}");
+                            std::process::exit(1);
                         }
                     }
                 }
                 CompanionAction::Prune { stale_ms } => {
                     let stale = stale_ms.unwrap_or(comp::STALE_AFTER_MS);
-                    let mut ledger = comp::load_ledger(&output_dir);
-                    let marked = comp::prune_stale(&mut ledger, comp::now_ms(), stale);
-                    if marked.is_empty() {
-                        println!("companions prune: none stale (stale after {stale} ms)");
-                    } else {
-                        if let Err(e) = comp::save_ledger(&output_dir, &mut ledger) {
+                    // Csak akkor ment (és növel seq-et), ha tényleg
+                    // jelölt valakit stale-nek.
+                    match comp::update_ledger(&output_dir, |ledger| {
+                        let marked = comp::prune_stale(ledger, comp::now_ms(), stale);
+                        let save = !marked.is_empty();
+                        Ok((marked, save))
+                    }) {
+                        Ok((marked, ledger)) => {
+                            if marked.is_empty() {
+                                println!("companions prune: none stale (stale after {stale} ms)");
+                            } else {
+                                sync(&ledger);
+                                println!("companions prune: marked stale: {}", marked.join(", "));
+                            }
+                        }
+                        Err(e) => {
                             eprintln!("companions prune: save failed: {e}");
                             std::process::exit(1);
                         }
-                        sync(&ledger);
-                        println!("companions prune: marked stale: {}", marked.join(", "));
                     }
                 }
             }
@@ -6451,6 +6530,7 @@ async fn async_main() {
                     println!("  Pruned blocks: {}", cycle.pruned_activations);
                     println!("  Forgotten:      {} blocks", cycle.forgotten_blocks);
                     println!("  Patterns:      +{}", cycle.consolidated_patterns);
+                    println!("  Archetypes:    +{}", cycle.emerged_archetypes);
                     println!(
                         "  Energy:        {:.1} → {:.1}",
                         cycle.energy_before, cycle.energy_after

@@ -270,6 +270,11 @@ pub fn build_with_config(
     // newer active atom, must not reappear in the active core-memory view.
     let atom_ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
     candidates.retain(|candidate| !atom_ledger.is_inactive_text(&candidate.text));
+    // A surviving summary may still embed a revoked claim next to
+    // independent content: redact the claim, keep the memory.
+    for candidate in &mut candidates {
+        candidate.text = atom_ledger.redact_inactive_claims(&candidate.text);
+    }
     // Reverie (álom) soha nem core-emlék: explicit kizárás, nem csak
     // az imp-szabályra hagyatkozva (védelem mélységben).
     candidates.retain(|candidate| !crate::reverie::is_reverie_text(&candidate.text));

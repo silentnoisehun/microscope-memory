@@ -267,7 +267,10 @@ mod tests {
             }
         }
         // The historical panic: limit landing inside a multi-byte char.
-        assert_eq!(safe_truncate("ááááááááááááááááááááá", 40), "áááááááááááááááááááá...");
+        assert_eq!(
+            safe_truncate("ááááááááááááááááááááá", 40),
+            "áááááááááááááááááááá..."
+        );
         assert_eq!(safe_truncate("őőő", 3), "ő...");
         assert_eq!(safe_truncate("űűűűű", 5), "űű...");
     }

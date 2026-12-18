@@ -27,9 +27,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_file_name(format!("{file_name}.tmp.{}-{seq}", std::process::id()));
     let result = fs::write(&tmp, bytes)
         .map_err(|e| format!("write {file_name}: {e}"))
-        .and_then(|()| {
-            fs::rename(&tmp, path).map_err(|e| format!("rename {file_name}: {e}"))
-        });
+        .and_then(|()| fs::rename(&tmp, path).map_err(|e| format!("rename {file_name}: {e}")));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }

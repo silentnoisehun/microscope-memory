@@ -72,6 +72,16 @@ pub enum AtomRelation {
     None = 0,
     Supersedes = 1,
     Contradicts = 2,
+    /// Explicit revocation: the target statement must no longer be
+    /// presented as fact, and derivatives supported only by it follow.
+    Revokes = 3,
+    /// Claim-level support: this record's text is a derived statement
+    /// (summary, crystal, single claim) and `relation_target` is one
+    /// supporting atom.  One record per support, so a derivative with
+    /// several supports survives revoking only one of them
+    /// (over-redaction guard), while a derivative whose supports are
+    /// all inactive becomes inactive itself (over-retention guard).
+    DerivedFrom = 4,
 }
 
 impl AtomRelation {
@@ -80,6 +90,8 @@ impl AtomRelation {
             Self::None => "none",
             Self::Supersedes => "supersedes",
             Self::Contradicts => "contradicts",
+            Self::Revokes => "revokes",
+            Self::DerivedFrom => "derived_from",
         }
     }
 }
@@ -160,7 +172,7 @@ pub fn normalize_subject(subject: &str) -> String {
 /// miss the persisted row.  Session markers are transport metadata, not part
 /// of the remembered statement, so remove them for identity comparisons.
 pub fn canonical_memory_text(text: &str) -> String {
-    let trimmed = text.trim_start();
+    let trimmed = text.trim();
     if let Some(rest) = trimmed.strip_prefix("[sid-") {
         if let Some((digits, tail)) = rest.split_once("] ") {
             if !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit()) {
@@ -238,6 +250,8 @@ impl AtomLedger {
             let relation = match data[pos + 42] {
                 1 => AtomRelation::Supersedes,
                 2 => AtomRelation::Contradicts,
+                3 => AtomRelation::Revokes,
+                4 => AtomRelation::DerivedFrom,
                 _ => AtomRelation::None,
             };
             let mut relation_target = [0u8; 16];
@@ -323,15 +337,21 @@ impl AtomLedger {
             })
     }
 
-    /// Atom texts that are no longer active for their subject.
+    /// Atom ids that are no longer active.
     ///
-    /// A superseded atom is inactive.  A contradicted atom is also hidden
-    /// from the active core-memory view when a newer atom for the same
-    /// subject exists, while both remain in the ledger for audit.
-    pub fn inactive_texts(&self) -> std::collections::HashSet<String> {
-        let mut inactive = std::collections::HashSet::new();
+    /// Base cases: superseded, contradicted-by-newer-subject-value, and
+    /// explicitly revoked targets.  Then revocation propagates through
+    /// `DerivedFrom` support records to a fixpoint: a derived statement
+    /// (summary, crystal, claim) becomes inactive only when *every*
+    /// recorded support is inactive, so revoking one source does not
+    /// delete content another active source still supports.
+    pub fn inactive_ids(&self) -> std::collections::HashSet<[u8; 16]> {
+        let mut inactive: std::collections::HashSet<[u8; 16]> = std::collections::HashSet::new();
         let mut latest_by_subject: HashMap<[u8; 16], &MemoryAtom> = HashMap::new();
         for atom in &self.atoms {
+            if atom.relation == AtomRelation::DerivedFrom {
+                continue;
+            }
             let replace = latest_by_subject
                 .get(&atom.subject_id)
                 .map(|old| {
@@ -345,9 +365,9 @@ impl AtomLedger {
         }
         for atom in &self.atoms {
             match atom.relation {
-                AtomRelation::Supersedes => {
-                    if let Some(target) = self.get(&atom.relation_target) {
-                        inactive.insert(canonical_memory_text(&target.text));
+                AtomRelation::Supersedes | AtomRelation::Revokes => {
+                    if self.get(&atom.relation_target).is_some() {
+                        inactive.insert(atom.relation_target);
                     }
                 }
                 AtomRelation::Contradicts => {
@@ -357,14 +377,100 @@ impl AtomLedger {
                             .map(|latest| latest.id != target.id)
                             .unwrap_or(false)
                         {
-                            inactive.insert(canonical_memory_text(&target.text));
+                            inactive.insert(target.id);
                         }
                     }
                 }
-                AtomRelation::None => {}
+                AtomRelation::None | AtomRelation::DerivedFrom => {}
+            }
+        }
+        // Support groups keyed by the derived statement's canonical text.
+        let mut supports: HashMap<String, Vec<[u8; 16]>> = HashMap::new();
+        for atom in &self.atoms {
+            if atom.relation == AtomRelation::DerivedFrom {
+                supports
+                    .entry(canonical_memory_text(&atom.text))
+                    .or_default()
+                    .push(atom.relation_target);
+            }
+        }
+        loop {
+            let mut changed = false;
+            for (derived_text, support_ids) in &supports {
+                if support_ids.is_empty() || !support_ids.iter().all(|id| inactive.contains(id)) {
+                    continue;
+                }
+                for atom in &self.atoms {
+                    if atom.relation != AtomRelation::DerivedFrom
+                        && &canonical_memory_text(&atom.text) == derived_text
+                        && inactive.insert(atom.id)
+                    {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
             }
         }
         inactive
+    }
+
+    /// Atom texts that are no longer active for their subject.
+    ///
+    /// A superseded atom is inactive.  A contradicted atom is also hidden
+    /// from the active core-memory view when a newer atom for the same
+    /// subject exists, while both remain in the ledger for audit.
+    /// Revoked atoms and derivatives left without any active support
+    /// are inactive too (see `inactive_ids`).
+    pub fn inactive_texts(&self) -> std::collections::HashSet<String> {
+        let inactive_ids = self.inactive_ids();
+        let mut inactive = std::collections::HashSet::new();
+        for atom in &self.atoms {
+            if inactive_ids.contains(&atom.id) {
+                inactive.insert(canonical_memory_text(&atom.text));
+            }
+        }
+        // A derived claim may exist only as support records (no atom of
+        // its own); its text is still inactive once all supports are.
+        let mut supports: HashMap<String, Vec<[u8; 16]>> = HashMap::new();
+        for atom in &self.atoms {
+            if atom.relation == AtomRelation::DerivedFrom {
+                supports
+                    .entry(canonical_memory_text(&atom.text))
+                    .or_default()
+                    .push(atom.relation_target);
+            }
+        }
+        for (derived_text, support_ids) in supports {
+            if !support_ids.is_empty() && support_ids.iter().all(|id| inactive_ids.contains(id)) {
+                inactive.insert(derived_text);
+            }
+        }
+        inactive
+    }
+
+    /// Replace inactive claim statements embedded in a larger text
+    /// (e.g. a summary that still contains a revoked claim next to
+    /// independent, still-supported content) with a visible marker.
+    /// Whole-text inactivity is the caller's filter; this only redacts
+    /// the embedded claim so the rest of the memory survives.
+    pub fn redact_inactive_claims(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        let mut claims: Vec<String> = self
+            .inactive_texts()
+            .into_iter()
+            .filter(|claim| claim.chars().count() >= 8 && out.contains(claim.as_str()))
+            .collect();
+        // Longest first so a short claim cannot partially eat a longer one.
+        claims.sort_by_key(|claim| std::cmp::Reverse(claim.len()));
+        for claim in claims {
+            if out.trim() == claim {
+                continue;
+            }
+            out = out.replace(&claim, "[visszavonva]");
+        }
+        out
     }
 
     /// Append one atom.  The file is append-only and receives the atom in a
@@ -482,6 +588,201 @@ pub fn record_atom(
     };
     ledger.append(&path, atom.clone())?;
     Ok(atom)
+}
+
+fn next_created_ms(ledger: &AtomLedger) -> u64 {
+    ledger
+        .atoms
+        .iter()
+        .map(|atom| atom.created_ms)
+        .max()
+        .map(|last| last.saturating_add(1))
+        .unwrap_or_else(now_ms)
+        .max(now_ms())
+}
+
+/// Explicitly revoke a statement by atom id.  The target stays in the
+/// ledger for audit but becomes inactive, and derivatives supported
+/// only by it become inactive through `inactive_ids` propagation.
+pub fn record_revocation(
+    output_dir: &Path,
+    project_id: &[u8; 16],
+    target_id: [u8; 16],
+    source: &str,
+    reason: &str,
+) -> Result<MemoryAtom, String> {
+    let path = output_dir.join("memory_atoms.bin");
+    let mut ledger = AtomLedger::load(&path);
+    if ledger.get(&target_id).is_none() {
+        return Err("revocation target atom not found".into());
+    }
+    let text = if reason.trim().is_empty() {
+        "revoked".to_string()
+    } else {
+        reason.trim().to_string()
+    };
+    let atom = MemoryAtom {
+        id: sha16(&[project_id, b"revokes", &target_id, text.as_bytes()]),
+        subject_id: [0u8; 16],
+        content_hash: crate::epistemic::content_hash(&text),
+        kind: AtomKind::Correction,
+        source_id: source_hash(source),
+        confidence: 100,
+        created_ms: next_created_ms(&ledger),
+        relation: AtomRelation::Revokes,
+        relation_target: target_id,
+        text,
+    };
+    ledger.append(&path, atom.clone())?;
+    Ok(atom)
+}
+
+/// Record a derived statement (summary, crystal, or a single claim)
+/// together with its claim-level supporting atoms: one `DerivedFrom`
+/// support record per support.  This is the per-claim support the
+/// revocation propagation needs; the writer source alone is not enough.
+#[allow(clippy::too_many_arguments)]
+pub fn record_derived(
+    output_dir: &Path,
+    project_id: &[u8; 16],
+    text: &str,
+    kind: AtomKind,
+    subject: &str,
+    source: &str,
+    confidence: u8,
+    supports: &[[u8; 16]],
+) -> Result<MemoryAtom, String> {
+    if supports.is_empty() {
+        return Err("derived statement needs at least one supporting atom".into());
+    }
+    let path = output_dir.join("memory_atoms.bin");
+    let ledger = AtomLedger::load(&path);
+    for support in supports {
+        if ledger.get(support).is_none() {
+            return Err("supporting atom not found".into());
+        }
+    }
+    let derived = record_atom(
+        output_dir, project_id, text, kind, subject, source, confidence, None,
+    )?;
+    record_supports(output_dir, project_id, &derived, source, supports)?;
+    Ok(derived)
+}
+
+/// Write `DerivedFrom` support records for an already-recorded derived
+/// atom (e.g. the MCP store path, which records the atom itself).
+pub fn record_supports(
+    output_dir: &Path,
+    project_id: &[u8; 16],
+    derived: &MemoryAtom,
+    source: &str,
+    supports: &[[u8; 16]],
+) -> Result<(), String> {
+    if supports.is_empty() {
+        return Err("derived statement needs at least one supporting atom".into());
+    }
+    let path = output_dir.join("memory_atoms.bin");
+    let mut ledger = AtomLedger::load(&path);
+    for support in supports {
+        if ledger.get(support).is_none() {
+            return Err("supporting atom not found".into());
+        }
+    }
+    for support in supports {
+        let record = MemoryAtom {
+            id: sha16(&[project_id, b"derived-from", &derived.id, support]),
+            subject_id: derived.subject_id,
+            content_hash: derived.content_hash,
+            kind: derived.kind,
+            source_id: source_hash(source),
+            confidence: derived.confidence,
+            created_ms: next_created_ms(&ledger),
+            relation: AtomRelation::DerivedFrom,
+            relation_target: *support,
+            text: derived.text.clone(),
+        };
+        ledger.append(&path, record)?;
+    }
+    Ok(())
+}
+
+/// Newest non-relation atom whose canonical statement equals `text`.
+pub fn find_atom_id_for_text(output_dir: &Path, text: &str) -> Option<[u8; 16]> {
+    let ledger = AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+    let canonical = canonical_memory_text(text);
+    ledger
+        .atoms()
+        .iter()
+        .filter(|atom| {
+            atom.relation != AtomRelation::DerivedFrom
+                && atom.relation != AtomRelation::Revokes
+                && canonical_memory_text(&atom.text) == canonical
+        })
+        .max_by_key(|atom| atom.created_ms)
+        .map(|atom| atom.id)
+}
+
+/// Atom id for a known parent statement, recording the parent as an
+/// atom first when the ledger has never seen it.  Internal consolidation
+/// parents (session entries) were stored as memories without atoms;
+/// without this step their summaries could not carry claim-level
+/// support, and revoking a parent could not propagate.
+pub fn ensure_atom_for_text(
+    output_dir: &Path,
+    project_id: &[u8; 16],
+    text: &str,
+    kind: AtomKind,
+    source: &str,
+) -> Result<[u8; 16], String> {
+    if let Some(id) = find_atom_id_for_text(output_dir, text) {
+        return Ok(id);
+    }
+    let atom = record_atom(
+        output_dir,
+        project_id,
+        &canonical_memory_text(text),
+        kind,
+        "",
+        source,
+        50,
+        None,
+    )?;
+    Ok(atom.id)
+}
+
+/// `record_derived` for callers that know their parents as texts, not
+/// atom ids (internal consolidation).  Each parent text is resolved to
+/// an atom, recording it first when missing.
+#[allow(clippy::too_many_arguments)]
+pub fn record_derived_from_texts(
+    output_dir: &Path,
+    project_id: &[u8; 16],
+    text: &str,
+    kind: AtomKind,
+    subject: &str,
+    source: &str,
+    confidence: u8,
+    support_texts: &[String],
+) -> Result<MemoryAtom, String> {
+    let mut supports: Vec<[u8; 16]> = Vec::new();
+    for support_text in support_texts {
+        if support_text.trim().is_empty() {
+            continue;
+        }
+        let id = ensure_atom_for_text(
+            output_dir,
+            project_id,
+            support_text,
+            AtomKind::Episode,
+            source,
+        )?;
+        if !supports.contains(&id) {
+            supports.push(id);
+        }
+    }
+    record_derived(
+        output_dir, project_id, text, kind, subject, source, confidence, &supports,
+    )
 }
 
 #[cfg(test)]
@@ -648,6 +949,136 @@ mod tests {
     }
 
     #[test]
+    fn revocation_propagates_to_derivative_with_only_that_support() {
+        // Over-retention case: a summary built only on a revoked fact
+        // must not stay active, and neither must a crystal built on it.
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let fact = record_atom(
+            dir.path(),
+            &project.0,
+            "A raktár címe Régi utca 1.",
+            AtomKind::Fact,
+            "raktár címe",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        let summary = record_derived(
+            dir.path(),
+            &project.0,
+            "Összefoglaló: a raktár címe Régi utca 1.",
+            AtomKind::Observation,
+            "raktár összefoglaló",
+            "test",
+            70,
+            &[fact.id],
+        )
+        .unwrap();
+        let crystal = record_derived(
+            dir.path(),
+            &project.0,
+            "Kristály: a raktár a Régi utcában van.",
+            AtomKind::Observation,
+            "raktár kristály",
+            "test",
+            60,
+            &[summary.id],
+        )
+        .unwrap();
+        record_revocation(dir.path(), &project.0, fact.id, "test", "téves cím").unwrap();
+
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        let inactive = ledger.inactive_texts();
+        assert!(inactive.contains("A raktár címe Régi utca 1."));
+        assert!(inactive.contains("Összefoglaló: a raktár címe Régi utca 1."));
+        assert!(inactive.contains("Kristály: a raktár a Régi utcában van."));
+        assert!(ledger.inactive_ids().contains(&crystal.id));
+    }
+
+    #[test]
+    fn derivative_with_another_active_support_survives_revocation() {
+        // Over-redaction case: revoking one of two supports must not
+        // delete a derivative the other source still supports, and an
+        // embedded revoked claim is redacted without losing the rest.
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let wrong = record_atom(
+            dir.path(),
+            &project.0,
+            "A nyitvatartás hétfőn 8 óra.",
+            AtomKind::Fact,
+            "nyitvatartás hétfő",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        let right = record_atom(
+            dir.path(),
+            &project.0,
+            "A telephely Baján van.",
+            AtomKind::Fact,
+            "telephely",
+            "test",
+            90,
+            None,
+        )
+        .unwrap();
+        let summary_text = "Összefoglaló: A nyitvatartás hétfőn 8 óra. A telephely Baján van.";
+        record_derived(
+            dir.path(),
+            &project.0,
+            summary_text,
+            AtomKind::Observation,
+            "telephely összefoglaló",
+            "test",
+            70,
+            &[wrong.id, right.id],
+        )
+        .unwrap();
+        record_revocation(dir.path(), &project.0, wrong.id, "test", "téves idő").unwrap();
+
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert!(!ledger.inactive_texts().contains(summary_text));
+        assert!(!ledger.is_inactive_text(summary_text));
+        let redacted = ledger.redact_inactive_claims(summary_text);
+        assert!(!redacted.contains("8 óra"), "redacted: {redacted}");
+        assert!(redacted.contains("A telephely Baján van."));
+        assert!(redacted.contains("[visszavonva]"));
+    }
+
+    #[test]
+    fn revocation_and_derived_reject_unknown_or_missing_support() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        assert!(record_revocation(dir.path(), &project.0, [7u8; 16], "test", "x").is_err());
+        assert!(record_derived(
+            dir.path(),
+            &project.0,
+            "támasz nélküli állítás",
+            AtomKind::Fact,
+            "téma",
+            "test",
+            50,
+            &[],
+        )
+        .is_err());
+        assert!(record_derived(
+            dir.path(),
+            &project.0,
+            "ismeretlen támaszú állítás",
+            AtomKind::Fact,
+            "téma",
+            "test",
+            50,
+            &[[9u8; 16]],
+        )
+        .is_err());
+    }
+
+    #[test]
     fn inactive_lookup_accepts_truncated_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let project = crate::types::ProjectId::GLOBAL;
@@ -679,5 +1110,42 @@ mod tests {
         let truncated = old.chars().take(500).collect::<String>();
         assert!(ledger.is_inactive_text(&truncated));
         assert!(!ledger.is_inactive_text(&new));
+    }
+
+    #[test]
+    fn derived_from_texts_records_parents_and_revocation_propagates() {
+        // Internal consolidation path: parents are known as texts and
+        // have no atoms yet.  Recording the summary must create the
+        // parent atoms and the DerivedFrom supports automatically, so
+        // revoking the only parent inactivates the summary.
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let summary = "[sid-1] CONSOLIDATED: 2 interactions. Topics: alfa | béta";
+        record_derived_from_texts(
+            dir.path(),
+            &project.0,
+            summary,
+            AtomKind::Episode,
+            "",
+            "consolidation",
+            50,
+            &["alfa tény".to_string(), "béta tény".to_string()],
+        )
+        .unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert!(!ledger.is_inactive_text(summary));
+        let alfa = find_atom_id_for_text(dir.path(), "alfa tény").unwrap();
+        let beta = find_atom_id_for_text(dir.path(), "béta tény").unwrap();
+
+        // One live support remains: the summary survives (over-redaction
+        // guard) even after the other parent is revoked.
+        record_revocation(dir.path(), &project.0, alfa, "test", "visszavonva").unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert!(!ledger.is_inactive_text(summary));
+
+        // All supports revoked: the summary follows (over-retention guard).
+        record_revocation(dir.path(), &project.0, beta, "test", "visszavonva").unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert!(ledger.is_inactive_text(summary));
     }
 }

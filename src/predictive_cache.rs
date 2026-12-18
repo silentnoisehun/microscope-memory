@@ -548,6 +548,8 @@ mod tests {
             strength: 1.0,
             last_seen_ms: 0,
             result_blocks: vec![10, 20, 30],
+            support_atoms: Vec::new(),
+            derived_atom: None,
         });
 
         let actual = vec![10u32, 20, 30, 40];
@@ -579,6 +581,8 @@ mod tests {
             strength: 1.0,
             last_seen_ms: 0,
             result_blocks: vec![10, 20, 30],
+            support_atoms: Vec::new(),
+            derived_atom: None,
         });
 
         let actual = vec![100u32, 200, 300]; // no overlap
@@ -626,6 +630,8 @@ mod tests {
             strength: 2.0,
             last_seen_ms: 1000,
             result_blocks: vec![10, 20, 30],
+            support_atoms: Vec::new(),
+            derived_atom: None,
         });
 
         cache.predict_next(&tg);

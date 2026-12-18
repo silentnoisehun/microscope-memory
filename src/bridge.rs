@@ -1705,8 +1705,17 @@ async fn consolidate_sessions(
             group.len(),
             topics.join(" | ")
         );
-        crate::store_memory(&state.config, &summary, "long_term", 8)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        // Claim-level support: the consolidated session entries are the
+        // parents, so revoking all of them inactivates this summary.
+        crate::store_derived_memory(
+            &state.config,
+            &summary,
+            "long_term",
+            8,
+            group,
+            "bridge/consolidate",
+        )
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         summaries.push(summary);
     }
     // Spine-busz: egy jegyzés az összes tárolt összefoglalóra.
@@ -1769,6 +1778,7 @@ async fn dream_consolidation(
                 "pruned_pairs": cycle.pruned_pairs,
                 "pruned_activations": cycle.pruned_activations,
                 "consolidated_patterns": cycle.consolidated_patterns,
+                "emerged_archetypes": cycle.emerged_archetypes,
                 "energy_before": cycle.energy_before,
                 "energy_after": cycle.energy_after
             })))

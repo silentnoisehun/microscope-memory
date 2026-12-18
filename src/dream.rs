@@ -54,6 +54,11 @@ pub struct DreamCycle {
     pub pruned_pairs: u32,
     pub pruned_activations: u32,
     pub consolidated_patterns: u32,
+    /// Archetypes emerged during this cycle's consolidation-gated
+    /// detection (2026-12-18). Not persisted in dream_log.bin: the
+    /// 44-byte cycle record predates it and old logs must keep
+    /// parsing; loaded cycles report 0.
+    pub emerged_archetypes: u32,
     pub forgotten_blocks: u32,
     pub energy_before: f32,
     pub energy_after: f32,
@@ -100,6 +105,7 @@ impl DreamState {
                         pruned_pairs: read_u32(&data, off + 20),
                         pruned_activations: read_u32(&data, off + 24),
                         consolidated_patterns: read_u32(&data, off + 28),
+                        emerged_archetypes: 0,
                         forgotten_blocks: read_u32(&data, off + 32),
                         energy_before: read_f32(&data, off + 36),
                         energy_after: read_f32(&data, off + 40),
@@ -173,6 +179,8 @@ impl DreamState {
 /// 3. Prune weak co-activation pairs (count=1, older than 48h)
 /// 4. Prune cold activation records (zero energy, zero count)
 /// 5. Detect thought patterns across recent sessions
+/// 5b. Archetype detection, consolidation-gated (repeated patterns
+///     only, with birth-time atom provenance; never during recall)
 /// 6. Decay resonance field
 /// 7. Clean up expired predictive cache entries
 pub fn dream_consolidate(
@@ -306,6 +314,49 @@ pub fn dream_consolidate(
     thought_graph.detect_patterns();
     let consolidated_patterns = (thought_graph.crystallized_count() - patterns_before) as u32;
 
+    // Step 5b: Archetype detection as part of consolidation
+    // (2026-12-18). Runs here, not during recall: crystallisation is
+    // a slow process. Gates: resonance seed energy and member count
+    // from the detector, plus every member activated at least
+    // CONSOLIDATION_MIN_ACTIVATIONS times, so one-off similarity
+    // cannot birth an archetype. Provenance is recorded at birth
+    // (DerivedFrom to member atoms), and a covered region is
+    // reinforced rather than duplicated, so repeated cycles are
+    // idempotent. Runs before the field decay below so the seed
+    // threshold sees the cycle's full resonance energy. If the
+    // index cannot be opened (e.g. not built yet), detection is
+    // skipped for this cycle rather than failing consolidation.
+    // Project id: dream_consolidate has no Config, so the global
+    // project is used, matching the config default; a non-global
+    // project would record its archetype atoms under GLOBAL.
+    let emerged_archetypes =
+        match crate::reader::MicroscopeReader::open_from_path(&output_dir.to_string_lossy()) {
+            Ok(reader) => {
+                let headers: Vec<(f32, f32, f32)> = (0..reader.block_count)
+                    .map(|i| {
+                        let h = reader.header(i);
+                        (h.x, h.y, h.z)
+                    })
+                    .collect();
+                let texts: Vec<&str> = (0..reader.block_count).map(|i| reader.text(i)).collect();
+                let mut archetypes = crate::archetype::ArchetypeState::load_or_init(output_dir);
+                let emerged = archetypes.detect_in_consolidation(
+                    output_dir,
+                    &crate::types::ProjectId::GLOBAL.0,
+                    &resonance,
+                    &hebb,
+                    &headers,
+                    &texts,
+                );
+                archetypes.decay();
+                if let Err(e) = archetypes.save(output_dir) {
+                    eprintln!("dream: save archetypes failed: {e}");
+                }
+                emerged as u32
+            }
+            Err(_) => 0,
+        };
+
     // Step 6: Decay resonance field
     resonance.decay_field(FIELD_DREAM_DECAY);
     resonance.expire_pulses();
@@ -356,6 +407,7 @@ pub fn dream_consolidate(
         pruned_pairs,
         pruned_activations,
         consolidated_patterns,
+        emerged_archetypes,
         forgotten_blocks: forgotten,
         energy_before,
         energy_after,
@@ -1174,6 +1226,7 @@ mod tests {
                     pruned_pairs: 5,
                     pruned_activations: 2,
                     consolidated_patterns: 1,
+                    emerged_archetypes: 0,
                     forgotten_blocks: 0,
                     energy_before: 10.5,
                     energy_after: 8.2,
@@ -1186,6 +1239,7 @@ mod tests {
                     pruned_pairs: 3,
                     pruned_activations: 1,
                     consolidated_patterns: 0,
+                    emerged_archetypes: 0,
                     forgotten_blocks: 0,
                     energy_before: 8.2,
                     energy_after: 7.0,
@@ -1540,6 +1594,7 @@ mod tests {
                     pruned_pairs: 5,
                     pruned_activations: 2,
                     consolidated_patterns: 1,
+                    emerged_archetypes: 0,
                     forgotten_blocks: 0,
                     energy_before: 10.0,
                     energy_after: 8.0,
@@ -1552,6 +1607,7 @@ mod tests {
                     pruned_pairs: 3,
                     pruned_activations: 1,
                     consolidated_patterns: 0,
+                    emerged_archetypes: 0,
                     forgotten_blocks: 0,
                     energy_before: 8.0,
                     energy_after: 7.0,

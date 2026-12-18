@@ -64,6 +64,16 @@ pub struct ThoughtPattern {
     pub strength: f32,
     pub last_seen_ms: u64,
     pub result_blocks: Vec<u32>, // union of top block indices
+    /// Atoms behind the result blocks, recorded when the crystal
+    /// first receives results (2026-12-18) from the actual result
+    /// texts — never guessed later from block positions.  Empty for
+    /// patterns crystallized before this field existed.
+    pub support_atoms: Vec<[u8; 16]>,
+    /// Derived atom representing this crystal in the ledger,
+    /// supported by `support_atoms` via `DerivedFrom`.  Revoking
+    /// every support makes the crystal inactive (pruned at load);
+    /// one live support keeps it.  `None` for legacy patterns.
+    pub derived_atom: Option<[u8; 16]>,
 }
 
 // ─── ThoughtGraphState ──────────────────────────────
@@ -95,13 +105,131 @@ impl ThoughtGraphState {
             Vec::new()
         };
 
-        Self {
+        let mut state = Self {
             nodes,
             edges,
             patterns,
             current_session_id: session_id,
             last_node_ts: last_ts,
             next_pattern_id: next_pid,
+        };
+        state.prune_inactive(output_dir);
+        state
+    }
+
+    /// Drop crystals whose derived atom became inactive through
+    /// revocation propagation (every recorded support revoked).
+    /// Legacy patterns without a derived atom are kept.
+    pub fn prune_inactive(&mut self, output_dir: &Path) {
+        if self.patterns.iter().all(|p| p.derived_atom.is_none()) {
+            return;
+        }
+        let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+        let inactive = ledger.inactive_ids();
+        self.patterns.retain(|p| match p.derived_atom {
+            Some(id) => !inactive.contains(&id),
+            None => true,
+        });
+    }
+
+    /// `update_pattern_blocks` plus birth-time atom provenance: the
+    /// actual result texts behind the blocks become supporting
+    /// atoms (created when missing), and the crystal itself is
+    /// recorded as a derived atom, so revocation propagates to it.
+    /// New supports arriving later are appended as further
+    /// `DerivedFrom` records.
+    pub fn update_pattern_blocks_with_provenance(
+        &mut self,
+        output_dir: &Path,
+        project_id: &[u8; 16],
+        query_hash: u64,
+        result_blocks: &[u32],
+        result_texts: &[String],
+    ) {
+        let before: std::collections::HashMap<u32, Vec<u32>> = self
+            .patterns
+            .iter()
+            .map(|p| (p.id, p.result_blocks.clone()))
+            .collect();
+        self.update_pattern_blocks(query_hash, result_blocks);
+        let mut supports: Vec<[u8; 16]> = Vec::new();
+        for text in result_texts {
+            if text.trim().is_empty() {
+                continue;
+            }
+            if let Ok(id) = crate::memory_atom::ensure_atom_for_text(
+                output_dir,
+                project_id,
+                text,
+                crate::memory_atom::AtomKind::Episode,
+                "thought_graph",
+            ) {
+                if !supports.contains(&id) {
+                    supports.push(id);
+                }
+            }
+        }
+        if supports.is_empty() {
+            return;
+        }
+        for pattern in &mut self.patterns {
+            let changed = before
+                .get(&pattern.id)
+                .is_some_and(|old| *old != pattern.result_blocks);
+            if !changed {
+                continue;
+            }
+            let new_supports: Vec<[u8; 16]> = supports
+                .iter()
+                .copied()
+                .filter(|id| !pattern.support_atoms.contains(id))
+                .collect();
+            if new_supports.is_empty() && pattern.derived_atom.is_some() {
+                continue;
+            }
+            match pattern.derived_atom {
+                None => {
+                    let statement = format!(
+                        "Thought pattern {} crystallized from {} result memories.",
+                        pattern.id,
+                        supports.len()
+                    );
+                    if let Ok(derived) = crate::memory_atom::record_derived(
+                        output_dir,
+                        project_id,
+                        &statement,
+                        crate::memory_atom::AtomKind::Observation,
+                        "thought pattern",
+                        "thought_graph",
+                        50,
+                        &supports,
+                    ) {
+                        pattern.derived_atom = Some(derived.id);
+                        for id in &supports {
+                            if !pattern.support_atoms.contains(id) {
+                                pattern.support_atoms.push(*id);
+                            }
+                        }
+                    }
+                }
+                Some(derived_id) => {
+                    let ledger =
+                        crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+                    if let Some(derived) = ledger.get(&derived_id).cloned() {
+                        if crate::memory_atom::record_supports(
+                            output_dir,
+                            project_id,
+                            &derived,
+                            "thought_graph",
+                            &new_supports,
+                        )
+                        .is_ok()
+                        {
+                            pattern.support_atoms.extend(new_supports);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -224,6 +352,8 @@ impl ThoughtGraphState {
                     strength: 1.0,
                     last_seen_ms: now_epoch_ms(),
                     result_blocks: Vec::new(),
+                    support_atoms: Vec::new(),
+                    derived_atom: None,
                 };
                 self.next_pattern_id += 1;
                 self.patterns.push(pattern);
@@ -708,7 +838,7 @@ fn load_graph(path: &Path) -> GraphData {
 fn save_patterns(path: &Path, patterns: &[ThoughtPattern]) -> Result<(), String> {
     let mut buf = Vec::with_capacity(8 + patterns.len() * 64);
 
-    buf.write_all(b"PTN1").map_err(|e| e.to_string())?;
+    buf.write_all(b"PTN2").map_err(|e| e.to_string())?;
     buf.write_all(&(patterns.len() as u32).to_le_bytes())
         .map_err(|e| e.to_string())?;
 
@@ -731,6 +861,18 @@ fn save_patterns(path: &Path, patterns: &[ThoughtPattern]) -> Result<(), String>
         for &b in &p.result_blocks {
             buf.write_all(&b.to_le_bytes()).map_err(|e| e.to_string())?;
         }
+        buf.write_all(&(p.support_atoms.len() as u16).to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        for atom in &p.support_atoms {
+            buf.write_all(atom).map_err(|e| e.to_string())?;
+        }
+        match p.derived_atom {
+            Some(id) => {
+                buf.write_all(&[1u8]).map_err(|e| e.to_string())?;
+                buf.write_all(&id).map_err(|e| e.to_string())?;
+            }
+            None => buf.write_all(&[0u8]).map_err(|e| e.to_string())?,
+        }
     }
 
     crate::atomic_write::write_atomic(path, &buf)
@@ -742,9 +884,12 @@ fn load_patterns(path: &Path) -> Vec<ThoughtPattern> {
         Err(_) => return Vec::new(),
     };
 
-    if data.len() < 8 || &data[0..4] != b"PTN1" {
+    // PTN1 files still load, with empty support_atoms and no
+    // derived_atom: legacy crystals, no provenance invented.
+    if data.len() < 8 || (&data[0..4] != b"PTN1" && &data[0..4] != b"PTN2") {
         return Vec::new();
     }
+    let v2 = &data[0..4] == b"PTN2";
 
     let count = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
     let mut offset = 8;
@@ -837,6 +982,35 @@ fn load_patterns(path: &Path) -> Vec<ThoughtPattern> {
             offset += 4;
         }
 
+        let mut support_atoms: Vec<[u8; 16]> = Vec::new();
+        let mut derived_atom: Option<[u8; 16]> = None;
+        if v2 {
+            if offset + 2 > data.len() {
+                break;
+            }
+            let atom_count = u16::from_le_bytes([data[offset], data[offset + 1]]) as usize;
+            offset += 2;
+            for _ in 0..atom_count {
+                if offset + 16 > data.len() {
+                    break;
+                }
+                support_atoms.push(data[offset..offset + 16].try_into().unwrap());
+                offset += 16;
+            }
+            if offset + 1 > data.len() {
+                break;
+            }
+            let flag = data[offset];
+            offset += 1;
+            if flag == 1 {
+                if offset + 16 > data.len() {
+                    break;
+                }
+                derived_atom = Some(data[offset..offset + 16].try_into().unwrap());
+                offset += 16;
+            }
+        }
+
         patterns.push(ThoughtPattern {
             id,
             sequence,
@@ -844,6 +1018,8 @@ fn load_patterns(path: &Path) -> Vec<ThoughtPattern> {
             strength,
             last_seen_ms,
             result_blocks,
+            support_atoms,
+            derived_atom,
         });
     }
 
@@ -950,6 +1126,8 @@ mod tests {
             strength: 2.0,
             last_seen_ms: now_epoch_ms(),
             result_blocks: vec![10, 20, 30],
+            support_atoms: Vec::new(),
+            derived_atom: None,
         });
 
         // Simulate: last recall was AA, now querying BB
@@ -987,6 +1165,8 @@ mod tests {
                 strength: 5.0,
                 last_seen_ms: now_epoch_ms(),
                 result_blocks: vec![10],
+                support_atoms: Vec::new(),
+                derived_atom: None,
             });
         }
         state.nodes.push(ThoughtNode {
@@ -1019,6 +1199,8 @@ mod tests {
             strength: 2.0,
             last_seen_ms: 12345678,
             result_blocks: vec![10, 20],
+            support_atoms: Vec::new(),
+            derived_atom: None,
         });
 
         state.save(dir.path()).unwrap();
@@ -1072,5 +1254,45 @@ mod tests {
         assert_eq!(stats.node_count, 2);
         assert_eq!(stats.edge_count, 1);
         assert_eq!(stats.pattern_count, 0);
+    }
+
+    #[test]
+    fn crystal_provenance_revocation_propagates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let project = crate::types::ProjectId::GLOBAL;
+        let mut state = ThoughtGraphState::load_or_init(dir);
+        // Crystallized pattern AA->BB, ready to receive result blocks.
+        state.patterns.push(ThoughtPattern {
+            id: 0,
+            sequence: vec![0xAA, 0xBB],
+            frequency: 3,
+            strength: 1.0,
+            last_seen_ms: 0,
+            result_blocks: Vec::new(),
+            support_atoms: Vec::new(),
+            derived_atom: None,
+        });
+        state.record_recall(0xAA, &[(1, 0.5)], 1);
+        state.record_recall(0xBB, &[(2, 0.3)], 1);
+        let texts = vec![
+            "Crystal result memory one.".to_string(),
+            "Crystal result memory two.".to_string(),
+        ];
+        state.update_pattern_blocks_with_provenance(dir, &project.0, 0xBB, &[10, 20], &texts);
+        assert_eq!(state.patterns[0].support_atoms.len(), 2);
+        assert!(state.patterns[0].derived_atom.is_some());
+        state.save(dir).unwrap();
+
+        // One support revoked: crystal survives.
+        let supports = state.patterns[0].support_atoms.clone();
+        crate::memory_atom::record_revocation(dir, &project.0, supports[0], "test", "wrong")
+            .unwrap();
+        assert_eq!(ThoughtGraphState::load_or_init(dir).patterns.len(), 1);
+
+        // Every support revoked: crystal pruned at load.
+        crate::memory_atom::record_revocation(dir, &project.0, supports[1], "test", "wrong")
+            .unwrap();
+        assert_eq!(ThoughtGraphState::load_or_init(dir).patterns.len(), 0);
     }
 }

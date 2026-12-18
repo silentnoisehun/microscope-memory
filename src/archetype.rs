@@ -29,6 +29,11 @@ const MAX_ARCHETYPES: usize = 100;
 const CLUSTER_RADIUS: f32 = 0.15;
 /// Archetype strength decay per cycle.
 const ARCHETYPE_DECAY: f32 = 0.98;
+/// Consolidation gate (2026-12-18): a member block must have been
+/// activated at least this many times before it may seed an archetype
+/// during consolidation. One activation is an incident, not a pattern;
+/// the manual `emerge` path keeps the looser gate of 1.
+pub const CONSOLIDATION_MIN_ACTIVATIONS: u32 = 2;
 
 // ─── Types ──────────────────────────────────────────
 
@@ -39,8 +44,21 @@ pub struct Archetype {
     pub id: u32,
     /// Centroid in 3D space (average of member block coordinates).
     pub centroid: (f32, f32, f32),
-    /// Member block indices.
+    /// Member block indices (index positions, reassigned on rebuild;
+    /// kept for spatial matching only).
     pub members: Vec<u32>,
+    /// Member atoms recorded at emergence (2026-12-18): the statements
+    /// behind the member blocks, resolved or created at birth, never
+    /// guessed later from positions.  Empty for archetypes that
+    /// emerged before this field existed; no provenance is invented
+    /// for those retroactively.
+    pub member_atoms: Vec<[u8; 16]>,
+    /// The derived atom representing this archetype in the ledger,
+    /// supported by `member_atoms` via `DerivedFrom`.  When every
+    /// support is revoked the archetype becomes inactive and is
+    /// pruned at load; one live support keeps it.  `None` for legacy
+    /// archetypes without recorded provenance.
+    pub derived_atom: Option<[u8; 16]>,
     /// Archetype strength (accumulated from resonance + Hebbian energy).
     pub strength: f32,
     /// Number of times this archetype has been reinforced.
@@ -63,10 +81,141 @@ pub struct ArchetypeState {
 impl ArchetypeState {
     /// Load or initialize archetype state.
     pub fn load_or_init(output_dir: &Path) -> Self {
-        load_archetypes(output_dir).unwrap_or_else(|| Self {
+        let mut state = load_archetypes(output_dir).unwrap_or_else(|| Self {
             archetypes: Vec::new(),
             next_id: 1,
-        })
+        });
+        state.prune_inactive(output_dir);
+        state
+    }
+
+    /// Drop archetypes whose derived atom became inactive through
+    /// revocation propagation (every recorded support revoked).
+    /// Legacy archetypes without a derived atom are kept: their
+    /// provenance was never recorded and is not invented now.
+    pub fn prune_inactive(&mut self, output_dir: &Path) {
+        if self.archetypes.iter().all(|a| a.derived_atom.is_none()) {
+            return;
+        }
+        let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+        let inactive = ledger.inactive_ids();
+        self.archetypes.retain(|a| match a.derived_atom {
+            Some(id) => !inactive.contains(&id),
+            None => true,
+        });
+    }
+
+    /// `detect` plus birth-time atom provenance: every newly emerged
+    /// archetype records the statements behind its member blocks as
+    /// supporting atoms (created when missing) and itself as a
+    /// derived atom, so revocation propagates to it.
+    pub fn detect_with_provenance(
+        &mut self,
+        output_dir: &Path,
+        project_id: &[u8; 16],
+        resonance: &ResonanceState,
+        hebb: &hebbian::HebbianState,
+        headers: &[(f32, f32, f32)],
+        block_texts: &[&str],
+    ) -> usize {
+        self.detect_with_provenance_gated(
+            output_dir,
+            project_id,
+            resonance,
+            hebb,
+            headers,
+            block_texts,
+            1,
+        )
+    }
+
+    /// Consolidation entry point (2026-12-18): detection runs as part
+    /// of dream consolidation, never during recall, and only on
+    /// repeated patterns — every member block must clear
+    /// `CONSOLIDATION_MIN_ACTIVATIONS`, on top of the detector's own
+    /// seed-energy (`SEED_THRESHOLD`) and member-count (`MIN_MEMBERS`)
+    /// gates. Idempotent: a region already covered by an archetype is
+    /// reinforced, not reborn, so repeated cycles do not duplicate.
+    pub fn detect_in_consolidation(
+        &mut self,
+        output_dir: &Path,
+        project_id: &[u8; 16],
+        resonance: &ResonanceState,
+        hebb: &hebbian::HebbianState,
+        headers: &[(f32, f32, f32)],
+        block_texts: &[&str],
+    ) -> usize {
+        self.detect_with_provenance_gated(
+            output_dir,
+            project_id,
+            resonance,
+            hebb,
+            headers,
+            block_texts,
+            CONSOLIDATION_MIN_ACTIVATIONS,
+        )
+    }
+
+    fn detect_with_provenance_gated(
+        &mut self,
+        output_dir: &Path,
+        project_id: &[u8; 16],
+        resonance: &ResonanceState,
+        hebb: &hebbian::HebbianState,
+        headers: &[(f32, f32, f32)],
+        block_texts: &[&str],
+        min_activations: u32,
+    ) -> usize {
+        let known: std::collections::HashSet<u32> = self.archetypes.iter().map(|a| a.id).collect();
+        let emerged = self.detect_gated(resonance, hebb, headers, block_texts, min_activations);
+        for archetype in self
+            .archetypes
+            .iter_mut()
+            .filter(|a| !known.contains(&a.id))
+        {
+            let mut supports: Vec<[u8; 16]> = Vec::new();
+            for &member in &archetype.members {
+                let Some(text) = block_texts.get(member as usize) else {
+                    continue;
+                };
+                if text.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(id) = crate::memory_atom::ensure_atom_for_text(
+                    output_dir,
+                    project_id,
+                    text,
+                    crate::memory_atom::AtomKind::Episode,
+                    "archetype",
+                ) {
+                    if !supports.contains(&id) {
+                        supports.push(id);
+                    }
+                }
+            }
+            if supports.is_empty() {
+                continue;
+            }
+            let statement = format!(
+                "Archetype '{}' emerged from {} member memories.",
+                archetype.label,
+                supports.len()
+            );
+            if let Ok(derived) = crate::memory_atom::record_derived(
+                output_dir,
+                project_id,
+                &statement,
+                crate::memory_atom::AtomKind::Observation,
+                &archetype.label,
+                "archetype",
+                50,
+                &supports,
+            ) {
+                archetype.member_atoms = supports;
+                archetype.derived_atom = Some(derived.id);
+            }
+        }
+        emerged
     }
 
     /// Remap member block indices after a rebuild changed the block layout.
@@ -96,6 +245,17 @@ impl ArchetypeState {
         hebb: &hebbian::HebbianState,
         headers: &[(f32, f32, f32)],
         block_texts: &[&str],
+    ) -> usize {
+        self.detect_gated(resonance, hebb, headers, block_texts, 1)
+    }
+
+    fn detect_gated(
+        &mut self,
+        resonance: &ResonanceState,
+        hebb: &hebbian::HebbianState,
+        headers: &[(f32, f32, f32)],
+        block_texts: &[&str],
+        min_activations: u32,
     ) -> usize {
         let now_ms = hebbian::now_epoch_ms_pub();
         let mut new_count = 0;
@@ -143,7 +303,9 @@ impl ArchetypeState {
 
                 if dist < CLUSTER_RADIUS {
                     // Extra requirement: block must have some Hebbian activity
-                    if idx < hebb.activations.len() && hebb.activations[idx].activation_count > 0 {
+                    if idx < hebb.activations.len()
+                        && hebb.activations[idx].activation_count >= min_activations
+                    {
                         members.push(idx as u32);
                     }
                 }
@@ -168,6 +330,8 @@ impl ArchetypeState {
                 id: self.next_id,
                 centroid,
                 members,
+                member_atoms: Vec::new(),
+                derived_atom: None,
                 strength: field_energy,
                 reinforcement_count: 1,
                 emerged_ms: now_ms,
@@ -346,8 +510,9 @@ fn generate_label(members: &[u32], block_texts: &[&str]) -> String {
 
 // ─── Binary I/O ─────────────────────────────────────
 //
-// archetypes.bin format:
-//   magic: b"ARC1" (4 bytes)
+// archetypes.bin format (ARC2; ARC1 files still load, with empty
+// member_atoms and no derived_atom — legacy, no provenance invented):
+//   magic: b"ARC2" (4 bytes)
 //   next_id: u32 (4 bytes)
 //   count: u32 (4 bytes)
 //   per archetype:
@@ -355,13 +520,16 @@ fn generate_label(members: &[u32], block_texts: &[&str]) -> String {
 //     reinforcement_count: u32, emerged_ms: u64, last_reinforced_ms: u64
 //     member_count: u16, members: [member_count × u32]
 //     label_len: u16, label_bytes: [label_len]
+//     ARC2 only: member_atom_count: u16, member_atoms: [count × 16 bytes]
+//                derived_flag: u8, derived_atom: [16 bytes if flag=1]
 
 fn load_archetypes(output_dir: &Path) -> Option<ArchetypeState> {
     let path = output_dir.join("archetypes.bin");
     let data = fs::read(&path).ok()?;
-    if data.len() < 12 || &data[0..4] != b"ARC1" {
+    if data.len() < 12 || (&data[0..4] != b"ARC1" && &data[0..4] != b"ARC2") {
         return None;
     }
+    let v2 = &data[0..4] == b"ARC2";
 
     let next_id = u32::from_le_bytes(data[4..8].try_into().unwrap());
     let count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
@@ -413,10 +581,41 @@ fn load_archetypes(output_dir: &Path) -> Option<ArchetypeState> {
             String::new()
         };
 
+        let mut member_atoms: Vec<[u8; 16]> = Vec::new();
+        let mut derived_atom: Option<[u8; 16]> = None;
+        if v2 {
+            if pos + 2 > data.len() {
+                break;
+            }
+            let atom_count = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap()) as usize;
+            pos += 2;
+            for _ in 0..atom_count {
+                if pos + 16 > data.len() {
+                    break;
+                }
+                member_atoms.push(data[pos..pos + 16].try_into().unwrap());
+                pos += 16;
+            }
+            if pos + 1 > data.len() {
+                break;
+            }
+            let flag = data[pos];
+            pos += 1;
+            if flag == 1 {
+                if pos + 16 > data.len() {
+                    break;
+                }
+                derived_atom = Some(data[pos..pos + 16].try_into().unwrap());
+                pos += 16;
+            }
+        }
+
         archetypes.push(Archetype {
             id,
             centroid: (cx, cy, cz),
             members,
+            member_atoms,
+            derived_atom,
             strength,
             reinforcement_count,
             emerged_ms,
@@ -435,7 +634,7 @@ fn save_archetypes(output_dir: &Path, state: &ArchetypeState) -> Result<(), Stri
     let path = output_dir.join("archetypes.bin");
     let mut buf = Vec::new();
 
-    buf.extend_from_slice(b"ARC1");
+    buf.extend_from_slice(b"ARC2");
     buf.extend_from_slice(&state.next_id.to_le_bytes());
     buf.extend_from_slice(&(state.archetypes.len() as u32).to_le_bytes());
 
@@ -457,6 +656,18 @@ fn save_archetypes(output_dir: &Path, state: &ArchetypeState) -> Result<(), Stri
         let label_bytes = a.label.as_bytes();
         buf.extend_from_slice(&(label_bytes.len() as u16).to_le_bytes());
         buf.extend_from_slice(label_bytes);
+
+        buf.extend_from_slice(&(a.member_atoms.len() as u16).to_le_bytes());
+        for atom in &a.member_atoms {
+            buf.extend_from_slice(atom);
+        }
+        match a.derived_atom {
+            Some(id) => {
+                buf.push(1);
+                buf.extend_from_slice(&id);
+            }
+            None => buf.push(0),
+        }
     }
 
     crate::atomic_write::write_atomic(&path, &buf)
@@ -491,6 +702,8 @@ mod tests {
                 id: 1,
                 centroid: (0.1, 0.2, 0.3),
                 members: vec![0, 1, 2],
+                member_atoms: Vec::new(),
+                derived_atom: None,
                 strength: 1.0,
                 reinforcement_count: 1,
                 emerged_ms: 1000,
@@ -514,6 +727,8 @@ mod tests {
                     id: 1,
                     centroid: (0.1, 0.2, 0.3),
                     members: vec![0, 1, 2],
+                    member_atoms: Vec::new(),
+                    derived_atom: None,
                     strength: 2.0,
                     reinforcement_count: 5,
                     emerged_ms: 1000,
@@ -524,6 +739,8 @@ mod tests {
                     id: 2,
                     centroid: (0.5, 0.5, 0.5),
                     members: vec![10, 11, 12],
+                    member_atoms: Vec::new(),
+                    derived_atom: None,
                     strength: 1.0,
                     reinforcement_count: 2,
                     emerged_ms: 1500,
@@ -552,6 +769,8 @@ mod tests {
                     id: 1,
                     centroid: (0.0, 0.0, 0.0),
                     members: vec![0, 1, 2],
+                    member_atoms: Vec::new(),
+                    derived_atom: None,
                     strength: 5.0,
                     reinforcement_count: 10,
                     emerged_ms: 1000,
@@ -562,6 +781,8 @@ mod tests {
                     id: 2,
                     centroid: (0.5, 0.5, 0.5),
                     members: vec![3, 4, 5],
+                    member_atoms: Vec::new(),
+                    derived_atom: None,
                     strength: 0.05, // weak, few reinforcements
                     reinforcement_count: 1,
                     emerged_ms: 1000,
@@ -593,6 +814,8 @@ mod tests {
             id: 1,
             centroid: (0.1, 0.2, 0.3),
             members: vec![0, 5, 10],
+            member_atoms: Vec::new(),
+            derived_atom: None,
             strength: 2.5,
             reinforcement_count: 7,
             emerged_ms: 12345,
@@ -647,6 +870,8 @@ mod tests {
                     id: 1,
                     centroid: (0.0, 0.0, 0.0),
                     members: vec![0, 1, 2],
+                    member_atoms: Vec::new(),
+                    derived_atom: None,
                     strength: 3.0,
                     reinforcement_count: 5,
                     emerged_ms: 1000,
@@ -657,6 +882,8 @@ mod tests {
                     id: 2,
                     centroid: (0.5, 0.5, 0.5),
                     members: vec![3, 4],
+                    member_atoms: Vec::new(),
+                    derived_atom: None,
                     strength: 1.0,
                     reinforcement_count: 2,
                     emerged_ms: 1500,
@@ -671,5 +898,149 @@ mod tests {
         assert_eq!(stats.archetype_count, 2);
         assert_eq!(stats.total_members, 5);
         assert_eq!(stats.strongest_label.unwrap(), "alpha");
+    }
+
+    #[test]
+    fn archetype_provenance_revocation_propagates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let project = crate::types::ProjectId::GLOBAL;
+        // Hot cell at origin, three member blocks nearby with activity.
+        let mut field = HashMap::new();
+        field.insert((0i16, 0i16, 0i16), 3.0f32);
+        let resonance = ResonanceState {
+            instance_id: 1,
+            outgoing: Vec::new(),
+            incoming: Vec::new(),
+            field,
+        };
+        let mut hebb = hebbian::HebbianState {
+            activations: vec![hebbian::ActivationRecord::default(); 3],
+            coactivations: HashMap::new(),
+            fingerprints: Vec::new(),
+        };
+        for a in &mut hebb.activations {
+            a.activation_count = 1;
+        }
+        let headers = vec![(0.01, 0.0, 0.0), (0.02, 0.0, 0.0), (0.03, 0.0, 0.0)];
+        let texts: Vec<&str> = vec![
+            "Rust memory atom one.",
+            "Rust memory atom two.",
+            "Rust memory atom three.",
+        ];
+        let mut state = ArchetypeState {
+            archetypes: Vec::new(),
+            next_id: 1,
+        };
+        let emerged =
+            state.detect_with_provenance(dir, &project.0, &resonance, &hebb, &headers, &texts);
+        assert_eq!(emerged, 1);
+        assert_eq!(state.archetypes[0].member_atoms.len(), 3);
+        assert!(state.archetypes[0].derived_atom.is_some());
+        state.save(dir).unwrap();
+
+        // Revoke one support: archetype survives (over-redaction guard).
+        let supports = state.archetypes[0].member_atoms.clone();
+        crate::memory_atom::record_revocation(dir, &project.0, supports[0], "test", "wrong")
+            .unwrap();
+        assert_eq!(ArchetypeState::load_or_init(dir).archetypes.len(), 1);
+
+        // Revoke every support: archetype pruned at load.
+        for id in &supports[1..] {
+            crate::memory_atom::record_revocation(dir, &project.0, *id, "test", "wrong").unwrap();
+        }
+        assert_eq!(ArchetypeState::load_or_init(dir).archetypes.len(), 0);
+    }
+
+    fn consolidation_fixture(
+        activation_count: u32,
+    ) -> (
+        ResonanceState,
+        hebbian::HebbianState,
+        Vec<(f32, f32, f32)>,
+        Vec<&'static str>,
+    ) {
+        let mut field = HashMap::new();
+        field.insert((0i16, 0i16, 0i16), 3.0f32);
+        let resonance = ResonanceState {
+            instance_id: 1,
+            outgoing: Vec::new(),
+            incoming: Vec::new(),
+            field,
+        };
+        let mut hebb = hebbian::HebbianState {
+            activations: vec![hebbian::ActivationRecord::default(); 3],
+            coactivations: HashMap::new(),
+            fingerprints: Vec::new(),
+        };
+        for a in &mut hebb.activations {
+            a.activation_count = activation_count;
+        }
+        let headers = vec![(0.01, 0.0, 0.0), (0.02, 0.0, 0.0), (0.03, 0.0, 0.0)];
+        let texts: Vec<&str> = vec![
+            "Consolidation atom one.",
+            "Consolidation atom two.",
+            "Consolidation atom three.",
+        ];
+        (resonance, hebb, headers, texts)
+    }
+
+    #[test]
+    fn consolidation_gate_blocks_one_off_pattern() {
+        // Every member activated once: an incident, not a pattern.
+        // The loose manual gate would birth an archetype here; the
+        // consolidation gate must not.
+        let tmp = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let (resonance, hebb, headers, texts) = consolidation_fixture(1);
+        let mut state = ArchetypeState {
+            archetypes: Vec::new(),
+            next_id: 1,
+        };
+        let emerged = state.detect_in_consolidation(
+            tmp.path(),
+            &project.0,
+            &resonance,
+            &hebb,
+            &headers,
+            &texts,
+        );
+        assert_eq!(emerged, 0);
+        assert!(state.archetypes.is_empty());
+    }
+
+    #[test]
+    fn consolidation_gate_births_repeated_pattern_idempotently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let project = crate::types::ProjectId::GLOBAL;
+        let (resonance, hebb, headers, texts) =
+            consolidation_fixture(CONSOLIDATION_MIN_ACTIVATIONS);
+        let mut state = ArchetypeState {
+            archetypes: Vec::new(),
+            next_id: 1,
+        };
+
+        let emerged =
+            state.detect_in_consolidation(dir, &project.0, &resonance, &hebb, &headers, &texts);
+        assert_eq!(emerged, 1);
+        assert_eq!(state.archetypes[0].member_atoms.len(), 3);
+        assert!(state.archetypes[0].derived_atom.is_some());
+
+        // Repeated consolidation cycles reinforce, never duplicate.
+        for _ in 0..3 {
+            let again =
+                state.detect_in_consolidation(dir, &project.0, &resonance, &hebb, &headers, &texts);
+            assert_eq!(again, 0);
+            assert_eq!(state.archetypes.len(), 1);
+        }
+        state.save(dir).unwrap();
+
+        // Revocation still propagates to the consolidation-born archetype.
+        let supports = state.archetypes[0].member_atoms.clone();
+        for id in &supports {
+            crate::memory_atom::record_revocation(dir, &project.0, *id, "test", "wrong").unwrap();
+        }
+        assert_eq!(ArchetypeState::load_or_init(dir).archetypes.len(), 0);
     }
 }

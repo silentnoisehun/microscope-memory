@@ -680,8 +680,7 @@ impl WaveField {
         let result = fs::write(&tmp, &buf)
             .map_err(|e| format!("write {WAVE_STORE_FILE_NAME}: {e}"))
             .and_then(|()| {
-                fs::rename(&tmp, &path)
-                    .map_err(|e| format!("rename {WAVE_STORE_FILE_NAME}: {e}"))
+                fs::rename(&tmp, &path).map_err(|e| format!("rename {WAVE_STORE_FILE_NAME}: {e}"))
             });
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -994,7 +993,11 @@ mod tests {
             h.join().unwrap();
         }
         let back = WaveField::load_or_init(&dir);
-        assert!((1..=8).contains(&back.tick_count), "tick={}", back.tick_count);
+        assert!(
+            (1..=8).contains(&back.tick_count),
+            "tick={}",
+            back.tick_count
+        );
         // Nem marad tmp-szemét a könyvtárban.
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()

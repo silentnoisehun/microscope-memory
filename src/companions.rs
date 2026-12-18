@@ -63,10 +63,13 @@
 //!   heartbeat-periódusa (legrosszabb esetben a stale-küszöb).
 //! - Nincs garancia, hogy a társ elolvassa: a `direct` csak beírja
 //!   a direktívát; a kézbesítést az `acked_seq` igazolja.
-//! - Nincs versenyhelyzet-védelem két egyidejű író között: az
-//!   atomikus tmp+rename az utolsó írót nyereti; a társak
-//!   heartbeatjei ritkák, az ütközés ablaka kicsi, de nem nulla.
-//!   (A busz `spine.lock`-ja a stream-spine-é, nem ennek a busznak.)
+//! - A ledger írói `companions.lock` alatt sorosítanak
+//!   (`update_ledger`: betöltés+módosítás+mentés egy zár alatt,
+//!   egyedi tmp-névvel), így két egyidejű heartbeat nem írja felül
+//!   egymás bejegyzését. A busz-tükör (`sync_to_bus`) továbbra is
+//!   zár nélküli olvasás-módosítás-írás a busz többi írójával
+//!   szemben; a ledger a szöveg igazsága, a busz számai a
+//!   következő heartbeatnél újra szinkronizálódnak.
 //! - A ledger nem a Microscope index része: a társak találatai
 //!   csak akkor válnak emlékké, ha valaki (`loop.sh store` /
 //!   `post-tool`) betárolja őket — a társak nyers kimenete nem
@@ -276,7 +279,10 @@ pub fn load_ledger(output_dir: &Path) -> Ledger {
     }
 }
 
-/// Atomikus mentés: tmp + rename, mint a `WaveField::save`.
+/// Atomikus mentés egyedi tmp-névvel (`atomic_write`), hogy két
+/// egyidejű író ne lopja el egymás tmp-jét és ne keveredjen a
+/// tartalom. Önmagában ez még utolsó-író-nyer: a betöltés+
+/// módosítás+mentés sorosítása az `update_ledger` dolga.
 pub fn save_ledger(output_dir: &Path, ledger: &mut Ledger) -> io::Result<()> {
     ledger.version = 1;
     ledger.updated_ms = now_ms();
@@ -289,10 +295,49 @@ pub fn save_ledger(output_dir: &Path, ledger: &mut Ledger) -> io::Result<()> {
     }
     let json = serde_json::to_string_pretty(ledger)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let tmp = output_dir.join(format!("{LEDGER_FILE_NAME}.tmp"));
-    fs::write(&tmp, json.as_bytes())?;
-    fs::rename(&tmp, &path)?;
-    Ok(())
+    crate::atomic_write::write_atomic(&path, json.as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))
+}
+
+/// Miért nem sikerült egy zárolt ledger-módosítás: a módosítás
+/// utasította el (`Rejected`, a hívó hibája) vagy a zár/mentés
+/// bukott (`Io`, környezeti hiba).
+#[derive(Debug)]
+pub enum LedgerUpdateError {
+    Rejected(String),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for LedgerUpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LedgerUpdateError::Rejected(e) => write!(f, "{e}"),
+            LedgerUpdateError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Zárolt olvasás-módosítás-írás a ledgeren: a `companions.lock`
+/// (külön zár, nem a store/rebuild `microscope.lock`-ja) alatt
+/// tölt be, módosít és — ha a closure második visszatérési értéke
+/// igaz — ment. Így két társ egyidejű heartbeatje nem tölti be
+/// ugyanazt a régi állapotot, hogy az egyik mentése eltüntesse a
+/// másik bejegyzését. Elutasított módosításnál nem ment.
+/// Visszaadja a closure értékét és a (esetleg mentett) ledgert,
+/// hogy a hívó zár nélkül szinkronizálhassa a buszt.
+pub fn update_ledger<T>(
+    output_dir: &Path,
+    mutate: impl FnOnce(&mut Ledger) -> Result<(T, bool), String>,
+) -> Result<(T, Ledger), LedgerUpdateError> {
+    fs::create_dir_all(output_dir).map_err(LedgerUpdateError::Io)?;
+    let _lock = crate::reader::FileLock::acquire_named(output_dir, "companions.lock")
+        .map_err(|e| LedgerUpdateError::Io(io::Error::new(io::ErrorKind::Other, e)))?;
+    let mut ledger = load_ledger(output_dir);
+    let (value, save) = mutate(&mut ledger).map_err(LedgerUpdateError::Rejected)?;
+    if save {
+        save_ledger(output_dir, &mut ledger).map_err(LedgerUpdateError::Io)?;
+    }
+    Ok((value, ledger))
 }
 
 /// Társ-azonosító érvényesítése: `[a-z0-9-]{1,32}`.
@@ -768,6 +813,68 @@ mod tests {
         assert_eq!(slots[0].0, slot);
         let _ = fs::remove_file(ledger_path(&dir));
         let _ = fs::remove_file(&bus_path);
+    }
+
+    #[test]
+    fn concurrent_updates_do_not_lose_each_others_entries() {
+        // 8 szál egyszerre regisztrál, majd egyszerre heartbeatel
+        // találattal: zár nélkül a betöltés-módosítás-mentés
+        // utolsó-író-nyer alapon bejegyzéseket veszítene, a közös
+        // tmp-név pedig rename-hibát is adhatna.
+        let dir = std::env::temp_dir().join(format!(
+            "microscope-companions-concurrent-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let dir = dir.clone();
+            handles.push(std::thread::spawn(move || {
+                let id = format!("tars-{t}");
+                update_ledger(&dir, |ledger| {
+                    register(ledger, &id, "dolgozz", 1000).map(|slot| (slot, true))
+                })
+                .unwrap();
+                update_ledger(&dir, |ledger| {
+                    heartbeat(
+                        ledger,
+                        &id,
+                        CompanionStatus::Working,
+                        0.5,
+                        Some("találat"),
+                        None,
+                        2000,
+                    )
+                    .map(|directive| (directive, true))
+                })
+                .unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let ledger = load_ledger(&dir);
+        assert_eq!(ledger.companions.len(), 8, "elveszett regisztráció");
+        assert_eq!(ledger.seq, 16, "elveszett mentés");
+        let mut slots: Vec<usize> = ledger.companions.iter().map(|c| c.slot).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        assert_eq!(slots.len(), 8, "duplikált slot");
+        assert!(
+            ledger.companions.iter().all(|c| c.findings.len() == 1),
+            "elveszett heartbeat-találat"
+        );
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.contains(".tmp") || name.ends_with(".lock")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "tmp/zár maradvány: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

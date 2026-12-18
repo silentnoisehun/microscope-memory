@@ -8,8 +8,8 @@
 use crate::config::Config;
 use crate::reader::MicroscopeReader;
 use crate::{
-    read_append_log, store_memory, store_memory_reverie, store_memory_with_embedding,
-    store_memory_with_status, LAYER_NAMES,
+    read_append_log, store_derived_memory, store_memory, store_memory_reverie,
+    store_memory_with_embedding, store_memory_with_status, LAYER_NAMES,
 };
 use microscope_hooks::*;
 use serde_json::{json, Value};
@@ -445,6 +445,7 @@ fn handle_tools_list(id: &Value, config: &Config) -> Value {
                             "source": { "type": "string", "description": "Source label recorded in the memory atom", "default": "agent" },
                             "confidence": { "type": "integer", "description": "Evidence confidence 0..100", "default": 50, "minimum": 0, "maximum": 100 },
                             "supersedes": { "type": "string", "description": "32-hex memory atom id explicitly superseded by this memory" },
+                            "supports": { "type": "array", "items": { "type": "string" }, "description": "Optional claim-level supporting atom ids (32-hex each) this derived statement is built on; revoking every support inactivates it, revoking one of several does not" },
                             "override_justification": { "type": "string", "description": "Documented justification (min 8 chars) for overriding an active commitment that forbids this store; the daily actor is not an authorized overrider by default, so this only passes if override authority was granted out-of-band" },
                             "is_reverie": { "type": "boolean", "description": "Dream/reverie provenance: when true, the text is stored as a dream with the is_reverie bit (APv4), never as fact -- no layer-file mirror, no timeline row, no memory atom, no embedding. The text may be unmarked (no [ALOM] marker needed).", "default": false },
                             "emotion": { "type": "array", "items": { "type": "number" }, "minItems": 21, "maxItems": 21, "description": "21D emotion vector: [joy, sadness, anger, fear, surprise, disgust, trust, anticipation, love, gratitude, curiosity, awe, confusion, anxiety, serenity, hope, pride, shame, guilt, empathy, excitement]" }
@@ -1258,6 +1259,19 @@ fn tool_store(config: &Config, args: &Value) -> Result<String, String> {
                 .ok_or("supersedes must be a 32-character hexadecimal atom id")?,
         ),
     };
+    let supports: Vec<[u8; 16]> = match args.get("supports") {
+        None => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or("supports must be an array of 32-character hexadecimal atom ids")?
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .and_then(parse_atom_id_hex)
+                    .ok_or("supports must be an array of 32-character hexadecimal atom ids")
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    };
 
     // Parse optional 21D emotion vector
     let emotion: Option<[f32; 21]> = match args.get("emotion") {
@@ -1352,6 +1366,21 @@ fn tool_store(config: &Config, args: &Value) -> Result<String, String> {
         confidence,
         supersedes,
     ).map_err(|e| format!("PARTIAL STORE: memory content was appended, but atom metadata failed: {e}. Do not blindly retry; inspect and repair the atom ledger."))?;
+
+    if !supports.is_empty() {
+        crate::memory_atom::record_supports(
+            Path::new(&config.paths.output_dir),
+            &config.project_id.0,
+            &atom,
+            source,
+            &supports,
+        )
+        .map_err(|e| {
+            format!(
+                "PARTIAL STORE: memory and atom were stored, but support recording failed: {e}. Do not blindly retry; inspect and repair the atom ledger."
+            )
+        })?;
+    }
 
     // Keep the persisted row and the atom linked by the same canonical text.
     // The session marker is retained in the append log for provenance, while
@@ -1657,8 +1686,7 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
         // evidence, so a block in both sets gets the larger boost once
         // (same as the CLI path; see relevance::apply_predict_pattern_boosts).
         let predict = pred_cache.check(qh_tg).map(|(cached_blocks, confidence)| {
-            let boost =
-                confidence * crate::thought_graph::PATTERN_BOOST_WEIGHT * attn.weight(6);
+            let boost = confidence * crate::thought_graph::PATTERN_BOOST_WEIGHT * attn.weight(6);
             (
                 cached_blocks.iter().copied().collect::<HashSet<u32>>(),
                 boost,
@@ -1835,7 +1863,17 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
                 .unwrap_or(0);
             thought_graph.record_recall(qh, &activated, dominant_layer);
             let result_block_ids: Vec<u32> = activated.iter().map(|&(idx, _)| idx).collect();
-            thought_graph.update_pattern_blocks(qh, &result_block_ids);
+            let result_texts: Vec<String> = result_block_ids
+                .iter()
+                .map(|&idx| reader.text(idx as usize).to_string())
+                .collect();
+            thought_graph.update_pattern_blocks_with_provenance(
+                output_dir,
+                &config.project_id.0,
+                qh,
+                &result_block_ids,
+                &result_texts,
+            );
             thought_graph.detect_patterns();
 
             let _ = pred_cache.evaluate(qh, &result_block_ids, &mut thought_graph);
@@ -2463,7 +2501,9 @@ fn tool_consolidate(config: &Config, _args: &Value) -> Result<String, String> {
         );
         summaries.push(summary);
 
-        store_memory(
+        // Claim-level support: the consolidated session entries are the
+        // parents, so revoking all of them inactivates this summary.
+        store_derived_memory(
             config,
             &format!(
                 "[{}] CONSOLIDATED: {} interactions from {}",
@@ -2473,6 +2513,8 @@ fn tool_consolidate(config: &Config, _args: &Value) -> Result<String, String> {
             ),
             "long_term",
             8,
+            group,
+            "mcp/consolidate",
         )?;
     }
 
@@ -2520,6 +2562,7 @@ fn tool_dream(config: &Config, _args: &Value) -> Result<String, String> {
              Pruned pairs: {}\n\
              Pruned activations: {}\n\
              Consolidated patterns: {}\n\
+             Emerged archetypes: {}\n\
              Energy: {:.3} -> {:.3}",
                 cycle.duration_ms,
                 cycle.replayed_fingerprints,
@@ -2527,6 +2570,7 @@ fn tool_dream(config: &Config, _args: &Value) -> Result<String, String> {
                 cycle.pruned_pairs,
                 cycle.pruned_activations,
                 cycle.consolidated_patterns,
+                cycle.emerged_archetypes,
                 cycle.energy_before,
                 cycle.energy_after,
             ))
@@ -4847,5 +4891,79 @@ mod tests {
         assert!(stored.contains("error-solution"), "{}", stored);
         let stats = tool_code_stats(&config).unwrap();
         assert!(stats.contains("error-solutions: 1"), "{}", stats);
+    }
+
+    #[test]
+    fn test_consolidate_records_supports_and_revocation_propagates() {
+        // Automatic DerivedFrom wiring: a consolidated summary must
+        // carry its session-entry parents as supports, survive
+        // revoking one of them, and become inactive when all are
+        // revoked.
+        let dir = tempfile::tempdir().unwrap();
+        let layers = dir.path().join("layers");
+        let output = dir.path().join("output");
+        std::fs::create_dir_all(&layers).unwrap();
+        std::fs::create_dir_all(&output).unwrap();
+        std::fs::write(
+            layers.join("session.txt"),
+            "[sid-0001] alfa bejegyzés a projektről\n\n\
+             [sid-0001] béta bejegyzés a projektről\n\n\
+             [sid-0001] gamma bejegyzés a projektről\n",
+        )
+        .unwrap();
+        let mut config = test_config();
+        config.paths.layers_dir = layers.to_string_lossy().to_string();
+        config.paths.output_dir = output.to_string_lossy().to_string();
+
+        let out = tool_consolidate(&config, &serde_json::json!({})).unwrap();
+        assert!(out.contains("CONSOLIDATED"), "{out}");
+
+        let ledger = crate::memory_atom::AtomLedger::load(&output.join("memory_atoms.bin"));
+        let summary = ledger
+            .atoms()
+            .iter()
+            .find(|a| a.text.contains("CONSOLIDATED"))
+            .expect("consolidated summary atom recorded")
+            .text
+            .clone();
+        assert!(!ledger.is_inactive_text(&summary));
+
+        let parents: Vec<[u8; 16]> = [
+            "[sid-0001] alfa bejegyzés a projektről",
+            "[sid-0001] béta bejegyzés a projektről",
+            "[sid-0001] gamma bejegyzés a projektről",
+        ]
+        .iter()
+        .map(|t| {
+            crate::memory_atom::find_atom_id_for_text(&output, t)
+                .expect("parent atom recorded automatically")
+        })
+        .collect();
+
+        // One parent revoked, two live supports remain: summary stays.
+        crate::memory_atom::record_revocation(
+            &output,
+            &config.project_id.0,
+            parents[0],
+            "test",
+            "visszavonva",
+        )
+        .unwrap();
+        let ledger = crate::memory_atom::AtomLedger::load(&output.join("memory_atoms.bin"));
+        assert!(!ledger.is_inactive_text(&summary));
+
+        // All parents revoked: the summary follows.
+        for parent in &parents[1..] {
+            crate::memory_atom::record_revocation(
+                &output,
+                &config.project_id.0,
+                *parent,
+                "test",
+                "visszavonva",
+            )
+            .unwrap();
+        }
+        let ledger = crate::memory_atom::AtomLedger::load(&output.join("memory_atoms.bin"));
+        assert!(ledger.is_inactive_text(&summary));
     }
 }

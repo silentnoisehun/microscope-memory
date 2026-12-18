@@ -201,7 +201,7 @@ impl MicroscopeReader {
         Self::open_from_path(&config.paths.output_dir)
     }
 
-    fn open_from_path(output_dir: &str) -> Result<Self, String> {
+    pub(crate) fn open_from_path(output_dir: &str) -> Result<Self, String> {
         let output_dir = Path::new(output_dir);
         let meta_path = output_dir.join("meta.bin");
         let hdr_path = output_dir.join("microscope.bin");
@@ -1530,7 +1530,22 @@ pub(crate) struct FileLock {
 
 impl FileLock {
     pub(crate) fn acquire(config: &Config) -> Result<Self, String> {
-        let lock_path = Path::new(&config.paths.output_dir).join("microscope.lock");
+        Self::acquire_dir(Path::new(&config.paths.output_dir))
+    }
+
+    /// Same lock, addressed by output dir directly — for the small
+    /// read-modify-write side files (open-loop id allocation, store
+    /// counter) that only know the directory, not the full config.
+    pub(crate) fn acquire_dir(output_dir: &Path) -> Result<Self, String> {
+        Self::acquire_named(output_dir, "microscope.lock")
+    }
+
+    /// Same lock mechanism under a caller-chosen file name — for
+    /// side files (e.g. the companions ledger) whose writers must
+    /// serialise against each other but must not wait behind a
+    /// long store/rebuild holding `microscope.lock`.
+    pub(crate) fn acquire_named(output_dir: &Path, file_name: &str) -> Result<Self, String> {
+        let lock_path = output_dir.join(file_name);
         Self::acquire_inner(&lock_path, LOCK_ACQUIRE_TIMEOUT)
     }
 
@@ -1554,7 +1569,11 @@ impl FileLock {
                         token,
                     });
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                // On Windows, create_new on a delete-pending lock file returns PermissionDenied (os error 5).
+                Err(e)
+                    if e.kind() == io::ErrorKind::AlreadyExists
+                        || (cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied) =>
+                {
                     if std::time::Instant::now() >= deadline {
                         let mtime = fs::metadata(lock_path)
                             .and_then(|m| m.modified())
@@ -1880,6 +1899,41 @@ pub fn store_memory(
     store_memory_with_status(config, text, layer, importance, None, None)
 }
 
+/// Store a derived memory (internal consolidation summary) together
+/// with its claim-level supporting parent texts.  The parents are
+/// resolved to atoms (recorded first when missing) and `DerivedFrom`
+/// supports are written, so revoking every parent later inactivates
+/// the summary instead of leaving the revoked claim inside it.
+/// Ledger failure is a warning, not a store failure: the summary is
+/// already durably stored, and losing it would be the worse outcome.
+pub fn store_derived_memory(
+    config: &Config,
+    text: &str,
+    layer: &str,
+    importance: u8,
+    support_texts: &[String],
+    source: &str,
+) -> Result<(), String> {
+    store_memory(config, text, layer, importance)?;
+    if support_texts.is_empty() {
+        return Ok(());
+    }
+    let output_dir = Path::new(&config.paths.output_dir);
+    if let Err(e) = crate::memory_atom::record_derived_from_texts(
+        output_dir,
+        &config.project_id.0,
+        text,
+        crate::memory_atom::AtomKind::Episode,
+        "",
+        source,
+        50,
+        support_texts,
+    ) {
+        eprintln!("  WARN derived-memory support recording failed: {e}");
+    }
+    Ok(())
+}
+
 /// Variant with emotion vector.
 pub fn store_memory_with_emotion(
     config: &Config,
@@ -1959,6 +2013,13 @@ pub fn store_memory_temporary(
         format,
         false,
     )?;
+    file.flush()
+        .map_err(|e| format!("flush append log: {}", e))?;
+    // Release before the timeline append, as the main store path does:
+    // append_entry takes the lock itself when it must create the file,
+    // so holding it here would wait on ourselves until the timeout.
+    drop(file);
+    drop(_lock);
 
     // Timeline log (always)
     let output_dir = Path::new(&config.paths.output_dir);
@@ -2111,10 +2172,7 @@ pub fn store_memory_reverie(
     let layers_dir = Path::new(&config.paths.layers_dir);
     // Strip MCP transport tag (`[sid-0042] `) — it is not part of the dream.
     let meaning = match text.strip_prefix("[sid-") {
-        Some(rest) => rest
-            .split_once("] ")
-            .map(|(_, tail)| tail)
-            .unwrap_or(text),
+        Some(rest) => rest.split_once("] ").map(|(_, tail)| tail).unwrap_or(text),
         None => text,
     };
     let date = crate::reverie::today_date();
@@ -2531,18 +2589,22 @@ pub fn append_emotion_log(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    file.write_all(&ts.to_le_bytes())
-        .map_err(|e| format!("write emotion_log ts: {}", e))?;
-    for &v in emotion {
-        file.write_all(&v.to_le_bytes())
-            .map_err(|e| format!("write emotion_log value: {}", e))?;
-    }
     let text_bytes = text.as_bytes();
     let len = text_bytes.len().min(4096) as u32;
-    file.write_all(&len.to_le_bytes())
-        .map_err(|e| format!("write emotion_log text_len: {}", e))?;
-    file.write_all(&text_bytes[..len as usize])
-        .map_err(|e| format!("write emotion_log text: {}", e))?;
+    // One buffer, one write_all: the store caller appends without the
+    // FileLock (released before embedding), so a record split over 24
+    // writes could interleave with a parallel store's record and
+    // desync the parser. O_APPEND positions each single write
+    // atomically at the end.
+    let mut buf = Vec::with_capacity(8 + 21 * 4 + 4 + len as usize);
+    buf.extend_from_slice(&ts.to_le_bytes());
+    for &v in emotion {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    buf.extend_from_slice(&len.to_le_bytes());
+    buf.extend_from_slice(&text_bytes[..len as usize]);
+    file.write_all(&buf)
+        .map_err(|e| format!("write emotion_log entry: {}", e))?;
     Ok(())
 }
 

@@ -172,9 +172,7 @@ impl MentalStimulation {
             data.extend_from_slice(type_bytes);
         }
 
-        let tmp_path = dir.join("mental_stimulation.bin.tmp");
-        fs::write(&tmp_path, data).map_err(|e| e.to_string())?;
-        fs::rename(&tmp_path, &path).map_err(|e| e.to_string())
+        crate::atomic_write::write_atomic(&path, &data)
     }
 
     pub fn load(dir: &Path) -> Result<Self, String> {

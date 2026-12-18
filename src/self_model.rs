@@ -267,14 +267,11 @@ impl SelfModel {
 
     pub fn save(&self, output_dir: &Path) -> Result<(), String> {
         let path = output_dir.join("self_model.bin");
-        let tmp_path = output_dir.join("self_model.bin.tmp");
         let mut buf = Vec::new();
         for snap in &self.snapshots {
             buf.extend_from_slice(&snap.to_bytes());
         }
-        fs::write(&tmp_path, &buf).map_err(|e| format!("write self_model.bin: {}", e))?;
-        fs::rename(&tmp_path, &path).map_err(|e| format!("rename self_model.bin: {}", e))?;
-        Ok(())
+        crate::atomic_write::write_atomic(&path, &buf)
     }
 
     pub fn take_snapshot(

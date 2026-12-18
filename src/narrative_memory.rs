@@ -178,9 +178,7 @@ impl NarrativeMemory {
         for ep in self.episodes.iter().rev().take(MAX_EPISODES).rev() {
             buf.extend_from_slice(&ep.to_bytes());
         }
-        let tmp_path = output_dir.join("narrative_memory.bin.tmp");
-        fs::write(&tmp_path, &buf).map_err(|e| format!("write narrative_memory.bin: {}", e))?;
-        fs::rename(&tmp_path, &path).map_err(|e| format!("rename narrative_memory.bin: {}", e))
+        crate::atomic_write::write_atomic(&path, &buf)
     }
 
     pub fn build_episode(

@@ -110,9 +110,7 @@ impl MonologueState {
         for entry in self.entries.iter().rev().take(10).rev() {
             buf.extend_from_slice(&entry.to_bytes());
         }
-        let tmp_path = output_dir.join("monologue.bin.tmp");
-        fs::write(&tmp_path, &buf).map_err(|e| format!("write monologue.bin: {}", e))?;
-        fs::rename(&tmp_path, &path).map_err(|e| format!("rename monologue.bin: {}", e))
+        crate::atomic_write::write_atomic(&path, &buf)
     }
 
     pub fn generate_monologue(

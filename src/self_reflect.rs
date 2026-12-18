@@ -67,9 +67,7 @@ impl ReflectionState {
         buf.extend_from_slice(&self.total_reflections.to_le_bytes());
         buf.extend_from_slice(&rlen.to_le_bytes());
         buf.extend_from_slice(&text_bytes[..rlen as usize]);
-        let tmp_path = output_dir.join("self_reflect.bin.tmp");
-        fs::write(&tmp_path, &buf).map_err(|e| format!("write self_reflect.bin: {}", e))?;
-        fs::rename(&tmp_path, &path).map_err(|e| format!("rename self_reflect.bin: {}", e))
+        crate::atomic_write::write_atomic(&path, &buf)
     }
 }
 

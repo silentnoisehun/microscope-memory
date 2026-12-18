@@ -439,10 +439,7 @@ impl EpisodeStore {
     /// Save to disk (EEP1 format).
     pub fn save(&self, output_dir: &Path) -> Result<(), String> {
         let path = output_dir.join("emotional_episodes.bin");
-        let tmp = output_dir.join("emotional_episodes.bin.tmp");
-        fs::write(&tmp, self.to_bytes())
-            .map_err(|e| format!("write emotional_episodes.bin: {e}"))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("rename emotional_episodes.bin: {e}"))
+        crate::atomic_write::write_atomic(&path, &self.to_bytes())
     }
 
     fn to_bytes(&self) -> Vec<u8> {

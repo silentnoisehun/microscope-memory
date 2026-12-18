@@ -122,9 +122,7 @@ impl ZenKeyStore {
     /// Mentés bincode formátumban
     pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<(), Box<dyn std::error::Error>> {
         let bytes = bincode::serialize(self)?;
-        let tmp = path.as_ref().with_extension("bin.tmp");
-        fs::write(&tmp, &bytes)?;
-        fs::rename(&tmp, path.as_ref())?;
+        crate::atomic_write::write_atomic(path.as_ref(), &bytes).map_err(std::io::Error::other)?;
         Ok(())
     }
 

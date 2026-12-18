@@ -189,9 +189,7 @@ impl Hyperfocus {
             data.push(0); // Inactive
         }
 
-        let tmp_path = dir.join("hyperfocus.bin.tmp");
-        fs::write(&tmp_path, data).map_err(|e| e.to_string())?;
-        fs::rename(&tmp_path, &path).map_err(|e| e.to_string())
+        crate::atomic_write::write_atomic(&path, &data)
     }
 
     pub fn load(dir: &Path) -> Result<Self, String> {

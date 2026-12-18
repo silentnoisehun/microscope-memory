@@ -41,7 +41,7 @@ pub fn export(output_dir: &Path, archive_path: &Path) -> Result<(), String> {
     }
 
     // Atomic write: temp file + rename to prevent partial/corrupt archive on crash or disk-full
-    let tmp_path = archive_path.with_extension("mscope.tmp");
+    let tmp_path = archive_path.with_extension(format!("mscope.tmp.{}", std::process::id()));
     let f = fs::File::create(&tmp_path).map_err(|e| format!("create archive: {}", e))?;
     let mut w = BufWriter::new(f);
 
@@ -133,9 +133,7 @@ pub fn import(archive_path: &Path, output_dir: &Path) -> Result<(), String> {
         }
 
         let out_path = output_dir.join(&name);
-        let out_tmp = output_dir.join(format!("{}.tmp", name));
-        fs::write(&out_tmp, &data).map_err(|e| format!("write {}: {}", name, e))?;
-        fs::rename(&out_tmp, &out_path).map_err(|e| format!("rename {}: {}", name, e))?;
+        crate::atomic_write::write_atomic(&out_path, &data)?;
         println!("    {}: {:.1} KB", name, data.len() as f64 / 1024.0);
     }
 

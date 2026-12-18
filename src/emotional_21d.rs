@@ -47,9 +47,7 @@ impl EmotionalState21D {
         for &v in &self.vector {
             buf.extend_from_slice(&v.to_le_bytes());
         }
-        let tmp_path = path.with_extension("bin.tmp");
-        fs::write(&tmp_path, &buf).map_err(|e| format!("write emotion_21d.bin: {}", e))?;
-        fs::rename(&tmp_path, path).map_err(|e| format!("rename emotion_21d.bin: {}", e))
+        crate::atomic_write::write_atomic(path, &buf)
     }
 
     /// Rebuild the persistent 21D state from an episode store and save it.

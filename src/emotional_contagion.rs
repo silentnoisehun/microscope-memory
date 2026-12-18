@@ -11,6 +11,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::hebbian::HebbianState;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::reader::MicroscopeReader;
@@ -215,6 +216,7 @@ const SNAPSHOT_EXPIRY_MS: u64 = 172_800_000; // 48h
 const MAX_REMOTE_SNAPSHOTS: usize = 50;
 
 /// Emotional layer ID (index 4 in LAYER_NAMES).
+#[cfg(not(target_arch = "wasm32"))]
 const EMOTIONAL_LAYER_ID: u8 = 4;
 
 /// Snapshot record size in bytes.

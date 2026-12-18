@@ -12,6 +12,14 @@ try {
     cargo fmt --all -- --check
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    if (Get-Command python -ErrorAction SilentlyContinue) {
+        Write-Host "=== 1b. check_mojibake.py & check_dependencies.py ==="
+        python scripts/check_mojibake.py --worktree
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        python scripts/check_dependencies.py --quiet
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+
     Write-Host "=== 2. cargo clippy --all-targets --locked -- -D warnings ==="
     cargo clippy --all-targets --locked -- -D warnings
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -28,9 +36,31 @@ try {
     cargo test --lib --locked
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "=== 6. cargo test --test integration --locked ==="
-    cargo test --test integration --locked
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $integrationSuites = @(
+        "integration",
+        "enforcement_gate",
+        "consolidation_durability",
+        "mcp_no_learn",
+        "mcp_stdio",
+        "spine_torn_read",
+        "documented_commands",
+        "rest_behaviour",
+        "rest_contract",
+        "relevance_benchmark",
+        "ai_integration",
+        "append_cache_liveness",
+        "contains_ci",
+        "find_natural_language",
+        "index_corruption",
+        "meta_writer_regression",
+        "enforcement_executor_e2e"
+    )
+    Write-Host "=== 6. CI integration test suites ($($integrationSuites.Count) binaries) ==="
+    foreach ($suite in $integrationSuites) {
+        Write-Host "--- cargo test --test $suite --locked ---"
+        cargo test --test $suite --locked
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
 
     if ($Release) {
         Write-Host "=== 7. cargo build --release --locked ==="

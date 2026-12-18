@@ -295,8 +295,7 @@ pub fn save_ledger(output_dir: &Path, ledger: &mut Ledger) -> io::Result<()> {
     }
     let json = serde_json::to_string_pretty(ledger)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    crate::atomic_write::write_atomic(&path, json.as_bytes())
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))
+    crate::atomic_write::write_atomic(&path, json.as_bytes()).map_err(io::Error::other)
 }
 
 /// Miért nem sikerült egy zárolt ledger-módosítás: a módosítás
@@ -331,7 +330,7 @@ pub fn update_ledger<T>(
 ) -> Result<(T, Ledger), LedgerUpdateError> {
     fs::create_dir_all(output_dir).map_err(LedgerUpdateError::Io)?;
     let _lock = crate::reader::FileLock::acquire_named(output_dir, "companions.lock")
-        .map_err(|e| LedgerUpdateError::Io(io::Error::new(io::ErrorKind::Other, e)))?;
+        .map_err(|e| LedgerUpdateError::Io(io::Error::other(e)))?;
     let mut ledger = load_ledger(output_dir);
     let (value, save) = mutate(&mut ledger).map_err(LedgerUpdateError::Rejected)?;
     if save {
@@ -541,7 +540,9 @@ pub fn sync_to_bus(ledger: &Ledger, bus_path: &Path) -> io::Result<()> {
 /// A busz társ-regiszterének olvasása (Mira busz-nézete, ledger nélkül
 /// is működik): `(slot, status, progress, heartbeat_ms, findings,
 /// errors, directive_seq, acked_seq, task_hash)` a foglalt slotokra.
-pub fn read_bus_slots(bus: &SpineBus) -> Vec<(usize, u32, f32, u64, u32, u32, u32, u32, u32)> {
+pub type BusSlotSummary = (usize, u32, f32, u64, u32, u32, u32, u32, u32);
+
+pub fn read_bus_slots(bus: &SpineBus) -> Vec<BusSlotSummary> {
     (COMPANION_FIRST_SLOT..COMPANION_FIRST_SLOT + COMPANION_MAX)
         .filter_map(|slot| {
             let status = bus.genome_u32(slot, COMPANION_STATUS_OFFSET);

@@ -5,6 +5,7 @@
 pub mod archetype;
 pub mod atomic_write;
 pub mod attention;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod aware_graph;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod build;

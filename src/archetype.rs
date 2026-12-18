@@ -94,21 +94,27 @@ impl ArchetypeState {
     /// Legacy archetypes without a derived atom are kept: their
     /// provenance was never recorded and is not invented now.
     pub fn prune_inactive(&mut self, output_dir: &Path) {
-        if self.archetypes.iter().all(|a| a.derived_atom.is_none()) {
-            return;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.archetypes.iter().all(|a| a.derived_atom.is_none()) {
+                return;
+            }
+            let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+            let inactive = ledger.inactive_ids();
+            self.archetypes.retain(|a| match a.derived_atom {
+                Some(id) => !inactive.contains(&id),
+                None => true,
+            });
         }
-        let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
-        let inactive = ledger.inactive_ids();
-        self.archetypes.retain(|a| match a.derived_atom {
-            Some(id) => !inactive.contains(&id),
-            None => true,
-        });
+        #[cfg(target_arch = "wasm32")]
+        let _ = output_dir;
     }
 
     /// `detect` plus birth-time atom provenance: every newly emerged
     /// archetype records the statements behind its member blocks as
     /// supporting atoms (created when missing) and itself as a
     /// derived atom, so revocation propagates to it.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn detect_with_provenance(
         &mut self,
         output_dir: &Path,
@@ -136,6 +142,7 @@ impl ArchetypeState {
     /// seed-energy (`SEED_THRESHOLD`) and member-count (`MIN_MEMBERS`)
     /// gates. Idempotent: a region already covered by an archetype is
     /// reinforced, not reborn, so repeated cycles do not duplicate.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn detect_in_consolidation(
         &mut self,
         output_dir: &Path,
@@ -156,6 +163,8 @@ impl ArchetypeState {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
     fn detect_with_provenance_gated(
         &mut self,
         output_dir: &Path,
@@ -952,14 +961,14 @@ mod tests {
         assert_eq!(ArchetypeState::load_or_init(dir).archetypes.len(), 0);
     }
 
-    fn consolidation_fixture(
-        activation_count: u32,
-    ) -> (
+    type ConsolidationFixture = (
         ResonanceState,
         hebbian::HebbianState,
         Vec<(f32, f32, f32)>,
         Vec<&'static str>,
-    ) {
+    );
+
+    fn consolidation_fixture(activation_count: u32) -> ConsolidationFixture {
         let mut field = HashMap::new();
         field.insert((0i16, 0i16, 0i16), 3.0f32);
         let resonance = ResonanceState {

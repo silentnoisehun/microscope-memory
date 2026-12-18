@@ -92,7 +92,7 @@ pub const NIGHT_END_HOUR: u32 = 6;
 
 /// Cirkadián szorzó egy adott órára (UTC): nappal 1.0, éjszaka 0.45.
 pub fn circadian_factor(hour_utc: u32) -> f32 {
-    if hour_utc >= NIGHT_START_HOUR || hour_utc < NIGHT_END_HOUR {
+    if !(NIGHT_END_HOUR..NIGHT_START_HOUR).contains(&hour_utc) {
         NIGHT_FACTOR
     } else {
         1.0
@@ -261,8 +261,11 @@ impl EmotionWave {
     /// Pillanatnyi minta: dimenziónként `amplitude * sin(phase)`.
     pub fn sample(&self) -> [f32; 21] {
         let mut out = [0.0f32; 21];
-        for i in 0..21 {
-            out[i] = self.amplitude[i] * self.phase[i].sin();
+        for (o, (&amp, &ph)) in out
+            .iter_mut()
+            .zip(self.amplitude.iter().zip(self.phase.iter()))
+        {
+            *o = amp * ph.sin();
         }
         out
     }
@@ -276,18 +279,24 @@ impl EmotionWave {
     /// felé csillapodik (nem a nulla felé — a nulla néma hullám
     /// lenne, nem nyugalom).
     pub fn tick(&mut self, dt_secs: f32) {
-        if !(dt_secs > 0.0) {
+        if dt_secs <= 0.0 || dt_secs.is_nan() {
             return;
         }
         let tau = std::f32::consts::TAU;
         let k = (self.decay * dt_secs).clamp(0.0, 1.0);
-        for i in 0..21 {
-            self.phase[i] += tau * self.frequency[i] * dt_secs;
+        for (((ph, &freq), amp), &base) in self
+            .phase
+            .iter_mut()
+            .zip(self.frequency.iter())
+            .zip(self.amplitude.iter_mut())
+            .zip(BASE_AMPLITUDE.iter())
+        {
+            *ph += tau * freq * dt_secs;
             // A fázis ne nőjön a végtelenbe: tekerjük vissza.
-            if self.phase[i] > tau * 1024.0 {
-                self.phase[i] %= tau;
+            if *ph > tau * 1024.0 {
+                *ph %= tau;
             }
-            self.amplitude[i] += (BASE_AMPLITUDE[i] - self.amplitude[i]) * k;
+            *amp += (base - *amp) * k;
         }
     }
 
@@ -1080,7 +1089,7 @@ impl Daemon {
                     let b = crate::safe_truncate(reader.text(picked[1]).trim(), 60);
                     // A sablon a ciklus paritásával váltakozik, hogy a
                     // forma se merevedjen ugyanarra a mondatra.
-                    if self.state.thinks % 2 == 0 {
+                    if self.state.thinks.is_multiple_of(2) {
                         format!(
                             "Csendben: „{}” ↔ „{}” — most {} vagyok.",
                             a,
@@ -1396,10 +1405,10 @@ mod tests {
 
     #[test]
     fn wave_sample_and_resonance() {
-        let mut wave = EmotionWave::default();
-        // Egy dimenzióra kihegyezett hullám: a minta azzal az
-        // iránnyal rezonál erősen, az ellentétessel sehogy.
-        wave.amplitude = [0.0; 21];
+        let mut wave = EmotionWave {
+            amplitude: [0.0; 21],
+            ..Default::default()
+        };
         wave.amplitude[0] = 1.0;
         wave.phase[0] = std::f32::consts::FRAC_PI_2; // sin = 1
         let mut same = [0.0f32; 21];
@@ -1551,9 +1560,11 @@ mod tests {
 
     #[test]
     fn mood_label_and_decay() {
-        let mut m = PersistentMood::default();
-        m.valence = 0.8;
-        m.arousal = 0.9;
+        let mut m = PersistentMood {
+            valence: 0.8,
+            arousal: 0.9,
+            ..Default::default()
+        };
         assert_eq!(m.label(), "lelkes");
         m.decay_toward_baseline(1000.0);
         assert!(m.valence < 0.8 && m.valence > 0.0);

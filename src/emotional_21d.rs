@@ -65,6 +65,7 @@ impl EmotionalState21D {
     /// fully, gate-failed ones at 30%. When every episode has decayed the
     /// aggregate is zero and the mood correctly returns to neutral.
     /// Returns the vector that was saved.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn sync_from_store(
         store: &crate::emotional_episode::EpisodeStore,
         path: &Path,

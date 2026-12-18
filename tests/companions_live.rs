@@ -145,7 +145,7 @@ fn live_cycle_register_heartbeat_direct_ack_done() {
     comp::sync_to_bus(&ledger, &bus_path).unwrap();
     let bus = SpineBus::thaw(&bus_path).unwrap();
     let mut field = WaveField::new();
-    let mut bus2 = bus.clone();
+    let bus2 = bus.clone();
     field.sync_from_spine(&bus2);
     assert_eq!(field.channel(ChannelId::Companion).amplitude_target, 0.0);
     assert_eq!(bus2.tick_count(), bus.tick_count()); // a sync nem tickel

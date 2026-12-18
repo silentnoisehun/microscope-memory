@@ -406,7 +406,7 @@ pub fn is_link_fragment_text(text: &str) -> bool {
 /// matches the query. Live diagnosis 2026-12-14: D5 token fragments
 /// sat in the top-60 of three of the five fixed questions.
 pub fn is_structural_depth(depth: u8) -> bool {
-    depth < 3 || depth >= 5
+    !(3..5).contains(&depth)
 }
 
 /// Structural demotion for degenerate LINK hits (nested,
@@ -534,8 +534,7 @@ pub fn collapse_contained_hits(hits: Vec<RankedHit>) -> Vec<RankedHit> {
         // Capped count: only the 40/20 thresholds matter, and this
         // runs pairwise over the kept head.
         let chars = shorter.chars().take(40).count();
-        let complete_short_sentence = chars < 40
-            && chars >= 20
+        let complete_short_sentence = (20..40).contains(&chars)
             && shorter.split_whitespace().count() >= 4
             && shorter.ends_with(['.', '!', '?']);
         if !(chars >= 40 || complete_short_sentence) {
@@ -1652,7 +1651,7 @@ fn hit_matches_negated(text: &str, negated: &[String]) -> bool {
         .iter()
         .filter(|token| words.iter().any(|word| token_prefix_match(token, word)))
         .count();
-    matched >= (negated.len() + 1) / 2
+    matched >= negated.len().div_ceil(2)
 }
 
 /// Structural summary chunk ("[identity #14] atom | atom | ...",
@@ -1764,7 +1763,7 @@ fn identity_answer_hit(hit: &RankedHit) -> bool {
     }
 }
 
-fn apply_update_temporal_promotion(hits: &mut Vec<RankedHit>, query: &str) {
+fn apply_update_temporal_promotion(hits: &mut [RankedHit], query: &str) {
     if hits.len() < 2 {
         return;
     }

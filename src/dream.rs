@@ -189,8 +189,8 @@ impl DreamState {
 /// 3. Prune weak co-activation pairs (count=1, older than 48h)
 /// 4. Prune cold activation records (zero energy, zero count)
 /// 5. Detect thought patterns across recent sessions
-/// 5b. Archetype detection, consolidation-gated (repeated patterns
-///     only, with birth-time atom provenance; never during recall)
+///    - 5b: Archetype detection, consolidation-gated (repeated patterns only,
+///      with birth-time atom provenance; never during recall)
 /// 6. Decay resonance field
 /// 7. Clean up expired predictive cache entries
 pub fn dream_consolidate(

@@ -1252,7 +1252,7 @@ mod tests {
         let mut b = SpineBus::new();
         b.set_dream_text("árvíztűrő tükörfúrógép — álom");
         let back = b.dream_text();
-        assert!(back.as_bytes().len() <= DREAM_TEXT_LEN - 1);
+        assert!(back.len() < DREAM_TEXT_LEN);
         assert!(back.starts_with("árvíztűrő"));
         // Hosszú szöveg 47 bájtra vágódik, érvényes UTF-8 marad:
         b.set_dream_text(&"á".repeat(100));

@@ -491,10 +491,11 @@ impl WaveField {
     ///    VOICE amplitúdója tickenként legfeljebb 0,2-vel csökken.
     /// 6. Erős logika → érzelem hűl: LOGIC > 0,8 esetén az EMOTION
     ///    amplitúdója tickenként legfeljebb 0,1-gyel csökken.
+    ///
     /// (A 3. szabály — MUTATION > 0,7 → FREEZE — a `tick()` elején,
-    ///  a 4. szabály — 5 perc csend → pulzus — a `tick()` végén fut,
-    ///  mert azok nem csatorna-amplitúdót, hanem a mező állapotát
-    ///  változtatják.)
+    /// a 4. szabály — 5 perc csend → pulzus — a `tick()` végén fut,
+    /// mert azok nem csatorna-amplitúdót, hanem a mező állapotát
+    /// változtatják.)
     fn apply_emergent_rules(&mut self, dt: f32) {
         // 1. szabály.
         let emotion = self.channel(ChannelId::Emotion).amplitude;

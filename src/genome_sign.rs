@@ -392,10 +392,10 @@ mod tests {
         assert!(load_signatures(dir.path()).is_err());
         // maybe_resign kulcs nélkül: nem csinál semmit, nem hibázik.
         let eng = engine_with_3_decisions();
-        assert_eq!(maybe_resign_audit(dir.path(), eng.audit()).unwrap(), false);
+        assert!(!maybe_resign_audit(dir.path(), eng.audit()).unwrap());
         // Kulcs generálása után viszont aláír.
         let _ = load_or_generate_key(dir.path()).unwrap();
-        assert_eq!(maybe_resign_audit(dir.path(), eng.audit()).unwrap(), true);
+        assert!(maybe_resign_audit(dir.path(), eng.audit()).unwrap());
         let vk = load_verifying_key(dir.path()).unwrap();
         let sigs = load_signatures(dir.path()).unwrap();
         assert!(verify_audit(eng.audit(), &sigs, &vk).is_ok());

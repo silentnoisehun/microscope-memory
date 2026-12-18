@@ -121,15 +121,20 @@ impl ThoughtGraphState {
     /// revocation propagation (every recorded support revoked).
     /// Legacy patterns without a derived atom are kept.
     pub fn prune_inactive(&mut self, output_dir: &Path) {
-        if self.patterns.iter().all(|p| p.derived_atom.is_none()) {
-            return;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.patterns.iter().all(|p| p.derived_atom.is_none()) {
+                return;
+            }
+            let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+            let inactive = ledger.inactive_ids();
+            self.patterns.retain(|p| match p.derived_atom {
+                Some(id) => !inactive.contains(&id),
+                None => true,
+            });
         }
-        let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
-        let inactive = ledger.inactive_ids();
-        self.patterns.retain(|p| match p.derived_atom {
-            Some(id) => !inactive.contains(&id),
-            None => true,
-        });
+        #[cfg(target_arch = "wasm32")]
+        let _ = output_dir;
     }
 
     /// `update_pattern_blocks` plus birth-time atom provenance: the
@@ -138,6 +143,7 @@ impl ThoughtGraphState {
     /// recorded as a derived atom, so revocation propagates to it.
     /// New supports arriving later are appended as further
     /// `DerivedFrom` records.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn update_pattern_blocks_with_provenance(
         &mut self,
         output_dir: &Path,

@@ -252,9 +252,7 @@ impl EmotionWave {
             buf.extend_from_slice(&v.to_le_bytes());
         }
         buf.extend_from_slice(&self.decay.to_le_bytes());
-        let tmp = output_dir.join("emotion_wave.bin.tmp");
-        fs::write(&tmp, &buf).map_err(|e| format!("write emotion_wave.bin: {}", e))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("rename emotion_wave.bin: {}", e))?;
+        crate::atomic_write::write_atomic(&path, &buf)?;
         Ok(())
     }
 
@@ -592,10 +590,7 @@ impl InnerLifeState {
         for b in &self.recent_thought_blocks {
             buf.extend_from_slice(&(*b as u32).to_le_bytes());
         }
-        let tmp = output_dir.join("inner_life.bin.tmp");
-        fs::write(&tmp, &buf).map_err(|e| format!("write inner_life.bin: {}", e))?;
-        fs::rename(&tmp, ilf_path(output_dir))
-            .map_err(|e| format!("rename inner_life.bin: {}", e))?;
+        crate::atomic_write::write_atomic(&ilf_path(output_dir), &buf)?;
         Ok(())
     }
 

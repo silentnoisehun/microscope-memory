@@ -522,9 +522,7 @@ impl AppendEmbeddings {
                 buf.extend_from_slice(&f.to_le_bytes());
             }
         }
-        let tmp = path.with_extension("bin.tmp");
-        fs::write(&tmp, &buf).map_err(|e| format!("write {}: {}", APPEND_EMBEDDINGS_FILE, e))?;
-        fs::rename(&tmp, path).map_err(|e| format!("rename {}: {}", APPEND_EMBEDDINGS_FILE, e))?;
+        crate::atomic_write::write_atomic(path, &buf)?;
         Ok(())
     }
 
@@ -751,9 +749,7 @@ pub fn build_embedding_index(
         buf.extend_from_slice(&v.to_le_bytes());
     }
 
-    let tmp_path = output_path.with_extension("bin.tmp");
-    fs::write(&tmp_path, &buf).map_err(|e| format!("write embeddings.bin: {}", e))?;
-    fs::rename(&tmp_path, output_path).map_err(|e| format!("rename embeddings.bin: {}", e))?;
+    crate::atomic_write::write_atomic(output_path, &buf)?;
     println!(
         "  embeddings.bin: {:.1} KB ({} stored vectors of {} blocks, dim {})",
         buf.len() as f64 / 1024.0,
@@ -807,9 +803,7 @@ pub fn stamp_provider_fingerprint(
     out.extend_from_slice(&max_depth.to_le_bytes());
     out.extend_from_slice(&provider_fingerprint.to_le_bytes());
     out.extend_from_slice(payload);
-    let tmp_path = output_path.with_extension("bin.tmp");
-    fs::write(&tmp_path, &out).map_err(|e| format!("write embedding index: {}", e))?;
-    fs::rename(&tmp_path, output_path).map_err(|e| format!("rename embedding index: {}", e))?;
+    crate::atomic_write::write_atomic(output_path, &out)?;
     Ok(())
 }
 

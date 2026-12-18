@@ -1811,9 +1811,7 @@ pub(crate) fn write_append_log_v4(path: &Path, entries: &[AppendEntry]) -> Resul
         });
         buf.extend_from_slice(text_bytes);
     }
-    let tmp = path.with_extension("bin.tmp");
-    fs::write(&tmp, &buf).map_err(|e| format!("write migrated append log: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("rename migrated append log: {e}"))?;
+    crate::atomic_write::write_atomic(path, &buf)?;
     Ok(stamped)
 }
 
@@ -2546,9 +2544,7 @@ pub fn write_emotions_batch(path: &Path, updates: &[(usize, [f32; 21])]) -> Resu
             data[off + i * 4..off + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
     }
-    let tmp_path = path.with_extension("bin.tmp");
-    fs::write(&tmp_path, &data).map_err(|e| format!("write emotions.bin: {}", e))?;
-    fs::rename(&tmp_path, path).map_err(|e| format!("rename emotions.bin: {}", e))
+    crate::atomic_write::write_atomic(path, &data)
 }
 
 /// Write a single block's emotion vector to emotions.bin.
@@ -2568,10 +2564,8 @@ pub fn write_emotion(path: &Path, block_idx: usize, emotion: &[f32; 21]) -> Resu
     for i in 0..21 {
         data[off + i * 4..off + i * 4 + 4].copy_from_slice(&emotion[i].to_le_bytes());
     }
-    // Atomic write: temp file + rename to prevent corruption on crash
-    let tmp_path = path.with_extension("bin.tmp");
-    fs::write(&tmp_path, &data).map_err(|e| format!("write emotions.bin: {}", e))?;
-    fs::rename(&tmp_path, path).map_err(|e| format!("rename emotions.bin: {}", e))?;
+    // Atomic write: unique temp file + rename to prevent corruption on crash or contention
+    crate::atomic_write::write_atomic(path, &data)?;
     Ok(())
 }
 
@@ -2680,9 +2674,7 @@ pub fn build_emotions_from_log(output_dir: &Path, reader: &MicroscopeReader) -> 
             out.extend_from_slice(&v.to_le_bytes());
         }
     }
-    let emo_tmp = output_dir.join("emotions.bin.tmp");
-    fs::write(&emo_tmp, &out).map_err(|e| format!("write emotions.bin: {}", e))?;
-    fs::rename(&emo_tmp, &emo_path).map_err(|e| format!("rename emotions.bin: {}", e))?;
+    crate::atomic_write::write_atomic(&emo_path, &out)?;
     Ok(())
 }
 
@@ -2795,11 +2787,7 @@ pub fn migrate_reverie(config: &Config) -> Result<MigrateReverieOutcome, String>
                 }
             }
             if outcome.blocks_stamped > 0 {
-                let tmp = hdr_path.with_extension("bin.tmp");
-                fs::write(&tmp, &hdr_bytes)
-                    .map_err(|e| format!("write migrated microscope.bin: {e}"))?;
-                fs::rename(&tmp, &hdr_path)
-                    .map_err(|e| format!("rename migrated microscope.bin: {e}"))?;
+                crate::atomic_write::write_atomic(&hdr_path, &hdr_bytes)?;
             }
         }
     }

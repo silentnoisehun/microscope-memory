@@ -520,9 +520,7 @@ where
     buf[16..20].copy_from_slice(&postings_offset.to_le_bytes());
     buf.extend_from_slice(&postings_buf);
 
-    let tmp_path = output_path.with_extension("bin.tmp");
-    fs::write(&tmp_path, &buf).map_err(|e| format!("write text_index.bin: {e}"))?;
-    fs::rename(&tmp_path, output_path).map_err(|e| format!("rename text_index.bin: {e}"))?;
+    crate::atomic_write::write_atomic(output_path, &buf)?;
     Ok(())
 }
 

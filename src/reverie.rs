@@ -212,9 +212,7 @@ fn save_entries(output_dir: &Path, entries: &[ReverieEntry]) -> Result<(), Strin
         buf.extend_from_slice(&(json.len() as u32).to_le_bytes());
         buf.extend_from_slice(&json);
     }
-    let tmp = output_dir.join("reverie.bin.tmp");
-    fs::write(&tmp, &buf).map_err(|e| format!("write reverie.bin: {}", e))?;
-    fs::rename(&tmp, ledger_path(output_dir)).map_err(|e| format!("rename reverie.bin: {}", e))?;
+    crate::atomic_write::write_atomic(&ledger_path(output_dir), &buf)?;
     Ok(())
 }
 

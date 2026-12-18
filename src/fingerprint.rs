@@ -396,9 +396,7 @@ fn save_fingerprints(output_dir: &Path, fps: &[BlockFingerprint]) -> Result<(), 
         buf.extend_from_slice(&fp.histogram);
         buf.extend_from_slice(&fp.hash.to_le_bytes());
     }
-    let tmp_path = output_dir.join("fingerprints.idx.tmp");
-    fs::write(&tmp_path, &buf).map_err(|e| format!("write fingerprints.idx: {}", e))?;
-    fs::rename(&tmp_path, &path).map_err(|e| format!("rename fingerprints.idx: {}", e))
+    crate::atomic_write::write_atomic(&path, &buf)
 }
 
 fn load_fingerprints(output_dir: &Path) -> Option<Vec<BlockFingerprint>> {
@@ -438,9 +436,7 @@ fn save_links(output_dir: &Path, links: &[StructuralLink]) -> Result<(), String>
         buf.extend_from_slice(&link.block_b.to_le_bytes());
         buf.extend_from_slice(&link.similarity.to_le_bytes());
     }
-    let tmp_path = output_dir.join("links.bin.tmp");
-    fs::write(&tmp_path, &buf).map_err(|e| format!("write links.bin: {}", e))?;
-    fs::rename(&tmp_path, &path).map_err(|e| format!("rename links.bin: {}", e))
+    crate::atomic_write::write_atomic(&path, &buf)
 }
 
 fn load_links(output_dir: &Path) -> Option<Vec<StructuralLink>> {

@@ -202,15 +202,12 @@ impl EvidenceLedger {
     /// Persist the ledger to disk (atomic tmp+rename).
     pub fn save(&self, output_dir: &Path) -> Result<(), String> {
         let path = output_dir.join("evidence.bin");
-        let tmp = output_dir.join("evidence.bin.tmp");
         let mut buf = Vec::with_capacity(4 + self.records.len() * LEDGER_RECORD_SIZE);
         buf.extend_from_slice(EVIDENCE_MAGIC);
         for r in self.records.values() {
             write_record(&mut buf, r);
         }
-        fs::write(&tmp, &buf).map_err(|e| format!("write evidence.bin: {e}"))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("rename evidence.bin: {e}"))?;
-        Ok(())
+        crate::atomic_write::write_atomic(&path, &buf)
     }
 
     /// Get or create a record for a content hash.
@@ -462,7 +459,6 @@ impl AuditChain {
     /// Persist to disk.
     pub fn save(&self, output_dir: &Path) -> Result<(), String> {
         let path = output_dir.join("evidence_log.bin");
-        let tmp = output_dir.join("evidence_log.bin.tmp");
         let count = self.chunks.len() as u32;
         let mut buf = Vec::with_capacity(8 + self.chunks.len() * AUDIT_CHUNK_SIZE);
         buf.extend_from_slice(AUDIT_MAGIC);
@@ -483,9 +479,7 @@ impl AuditChain {
             }
             buf.extend_from_slice(&chunk.hash);
         }
-        fs::write(&tmp, &buf).map_err(|e| format!("write evidence_log.bin: {e}"))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("rename evidence_log.bin: {e}"))?;
-        Ok(())
+        crate::atomic_write::write_atomic(&path, &buf)
     }
 }
 

@@ -153,9 +153,7 @@ impl DreamState {
             buf.extend_from_slice(&c.energy_before.to_le_bytes());
             buf.extend_from_slice(&c.energy_after.to_le_bytes());
         }
-        let tmp_path = output_dir.join("dream_log.bin.tmp");
-        fs::write(&tmp_path, &buf).map_err(|e| format!("write dream_log.bin: {}", e))?;
-        fs::rename(&tmp_path, &path).map_err(|e| format!("rename dream_log.bin: {}", e))
+        crate::atomic_write::write_atomic(&path, &buf)
     }
 
     pub fn stats(&self) -> DreamStats {

@@ -5,7 +5,7 @@
 # 🧠 Microscope Memory
 
 **A living, self-organizing cognitive memory engine for AI agents.**  
-Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 93,046 lines of pure Rust (`src/**/*.rs`, 112 files, counted 2026-12-18).
+Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 93,044 lines of pure Rust (`src/**/*.rs`, 112 files, counted 2026-12-18).
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22983478.svg)](https://doi.org/10.5281/zenodo.22983478)
 [![Rust](https://img.shields.io/badge/Rust-1.91%2B-d74032?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
@@ -50,7 +50,7 @@ Microscope is now used daily as the long-term memory of a companion agent, not o
 - **Inner life** (`src/inner_life.rs`): heart / self-reflection / thinking / self-improvement / self-question cycles, persistent mood (PAD), emotion wave, graceful shutdown, and an enforcement-gated identity bridge that can store a bounded self-reflection. Dream consolidation runs separately (nightly), so consolidation is measured rather than assumed.
 - **Spine state bus** (`src/spine_bus.rs`, `docs/SPINE_FORMATS.md`): a shared binary state capsule (tick, recall/store counters, Hebbian state, dream text) with Cryo freeze/thaw, wired into MCP/HTTP paths.
 - **Code graph** (`src/code_graph.rs`): callers/callees, module dependencies and cycle detection over the Rust codebase, exposed via CLI/MCP, in addition to code memory.
-- **Companions** (`src/companions.rs`, `docs/COMPANIONS.md`): file-based companion registration, heartbeat and direct messages, with stated limits (polling, max 8, no writer lock yet).
+- **Companions** (`src/companions.rs`, `docs/COMPANIONS.md`): file-based companion registration, heartbeat and direct messages, with stated limits (polling, max 8; concurrent writes serialised via `FileLock` in `update_ledger`).
 - **WaveField / AwareGraph / genome signing / enforcement** (`src/wavefield.rs`, `src/aware_graph.rs`, `src/genome_sign.rs`, `src/enforcement.rs`): field channels with emergent rules, weighted voting skeleton, Ed25519 sign/verify, and a fail-closed enforcement gate on daily store paths. These are partial by design and labelled as such in the code; they are not claimed as finished subsystems.
 - **Agent loop** (`LOOP.md`, `AUTO_STORE.md`, `loop.sh`, `docs/MUSE_HOOKS.md`): recall at turn start, durable store at turn end, deterministic auto-store filtering, pre/post-tool hooks for Claude Code/Codex/Goose and a shell-level approximation for other agents.
 
@@ -122,7 +122,7 @@ Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rus
 
 | Metric | Value |
 |---|---|
-| Lines of code (`src/**/*.rs`) | 93,046 (112 files, counted 2026-12-18) |
+| Lines of code (`src/**/*.rs`) | 93,044 (112 files, counted 2026-12-18) |
 | Memory blocks (demo corpus) | 1,285,288 |
 | Blocks (benchmark corpus) | 28,679 |
 | Depths / Layers | 9 (D0–D8) / 12 |
@@ -210,7 +210,7 @@ docker run -p 8080:8080 microscope-memory
 | **Pattern Recognition** | `pattern_recognition.rs` | 1,149 | Sequence, temporal, and structural pattern detection |
 | **Attention** | `attention.rs` | 587 | Attention mechanisms |
 | **Reconsolidation** | `reconsolidation.rs` | 261 | Every recall transforms the memory (like a real brain) |
-| **Dream** | `dream.rs` | 1,698 | Consolidation and pruning during idle states |
+| **Dream** | `dream.rs` | 1,696 | Consolidation and pruning during idle states |
 
 ### The Cognitive Gradient
 

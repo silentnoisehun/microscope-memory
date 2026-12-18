@@ -1147,11 +1147,12 @@ impl Daemon {
             return;
         };
         let block_count = reader.block_count;
-        match crate::dream::dream_consolidate(
+        match crate::dream::dream_consolidate_for_project(
             &self.output_dir,
             block_count,
             config.index.max_blocks,
             config.index.protect_min_importance,
+            &config.project_id.0,
         ) {
             Ok(cycle) => {
                 let mut dream_state = crate::dream::DreamState::load_or_init(&self.output_dir);

@@ -2531,11 +2531,12 @@ fn tool_dream(config: &Config, _args: &Value) -> Result<String, String> {
     let block_count = reader.block_count;
     drop(reader);
 
-    match crate::dream::dream_consolidate(
+    match crate::dream::dream_consolidate_for_project(
         output_dir,
         block_count,
         config.index.max_blocks,
         config.index.protect_min_importance,
+        &config.project_id.0,
     ) {
         Ok(cycle) => {
             // Spine-busz: az álom-ciklus jegyzése (DREAM_CYCLES +1,
@@ -4270,11 +4271,12 @@ fn tool_autonomous(config: &Config, args: &Value) -> Result<String, String> {
     ));
 
     // Dream
-    match crate::dream::dream_consolidate(
+    match crate::dream::dream_consolidate_for_project(
         output_dir,
         reader.block_count,
         config.index.max_blocks,
         config.index.protect_min_importance,
+        &config.project_id.0,
     ) {
         Ok(cycle) => {
             output.push_str(&format!(

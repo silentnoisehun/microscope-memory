@@ -5,7 +5,7 @@
 # 🧠 Microscope Memory
 
 **A living, self-organizing cognitive memory engine for AI agents.**  
-Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 92,965 lines of pure Rust (`src/**/*.rs`, 112 files, counted 2026-12-18).
+Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 93,046 lines of pure Rust (`src/**/*.rs`, 112 files, counted 2026-12-18).
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22983478.svg)](https://doi.org/10.5281/zenodo.22983478)
 [![Rust](https://img.shields.io/badge/Rust-1.91%2B-d74032?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
@@ -85,7 +85,7 @@ Known weaknesses from the same probe, kept visible: displayed distances were mat
 
 ### Tests
 
-`cargo test --lib`: **666 passed, 0 failed, 1 ignored** on the 2026-12-18 Windows gatekeeper run (**672 passed** on Linux), plus **35 integration tests** passed. Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes.
+`cargo test --lib`: **667 passed, 0 failed, 1 ignored** on the 2026-12-18 Windows gatekeeper run (**672 passed** on Linux), plus **35 integration tests** passed. Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes.
 
 ### December 18, 2026 — Claim-level revocation, per-claim provenance, atomic archetypes
 
@@ -99,7 +99,7 @@ Memories in Microscope are atomic units — one atom, one claim. The December 18
 
 - **Archetype detection wired into dream consolidation** (`src/dream.rs`): detection now runs as a step of `dream_consolidate` — the path the nightly dream cycle, MCP `memory_dream`, the bridge and inner life all call — never during recall. Three gates together: resonance-field energy at least 2.0, at least 3 member blocks, and every member activated at least twice (`CONSOLIDATION_MIN_ACTIVATIONS = 2`). One activation is an incident, not a pattern, so no archetype is born from a single similarity. The manual `emerge` path stays looser (1 activation) because a human starts it deliberately. Detection is idempotent: an already-covered region is strengthened, not re-born, so repeated cycles do not duplicate archetypes. The number of archetypes born is reported in the cycle result (CLI, MCP and bridge output).
 
-- **Tests**: `cargo test --lib` — **666 passed, 0 failed, 1 ignored** (2026-12-18 Windows gatekeeper run; **672 passed** on Linux), plus **35 passed** in `cargo test --test integration`, including new tests for both revocation error directions (over-retention and over-redaction), consolidation supporter recording, archetype/crystal propagation, and the detection threshold (below threshold no archetype is born; above it one is born with provenance, stays one after repeated cycles, and disappears when all supporters are revoked). Recall top-8 on five fixed questions was unchanged before/after each step.
+- **Tests**: `cargo test --lib` — **667 passed, 0 failed, 1 ignored** (2026-12-18 Windows gatekeeper run; **672 passed** on Linux), plus **35 passed** in `cargo test --test integration`, including new tests for both revocation error directions (over-retention and over-redaction), consolidation supporter recording, archetype/crystal propagation, and the detection threshold (below threshold no archetype is born; above it one is born with provenance, stays one after repeated cycles, and disappears when all supporters are revoked). Recall top-8 on five fixed questions was unchanged before/after each step.
 
 - **LongMemEval-S**: the published table above (NDCG@10 53.68 vs FAISS 52.20, n=470 non-abstention, same `all-MiniLM-L6-v2` embeddings, zero LLM calls) remains a point estimate from a single run. A paired bootstrap confidence interval over the 470 questions is being measured now (per-question NDCG@10 scoring added to `scripts/eval_longmemeval/score.py`); no interval is claimed until that measurement finishes, and it will be reported either way, including if it contains zero.
 
@@ -108,8 +108,8 @@ Limits, stated plainly:
 - Derivatives and summaries created before December 18 have no supporter records; provenance is not invented for them retrospectively. They live on without it until they expire or are re-born.
 - Build depth-1/2 cluster summaries carry no `DerivedFrom` records: they are index-navigation blocks regenerated on every rebuild, holding 40-character previews of their parents rather than claims about them. A revoked parent is filtered by recall/auto-context and omitted at the next rebuild. This limit is documented in `src/build.rs`.
 - Archetype detection has not yet run on the live memory; the first nightly dream consolidation after this update is its first live run, and the cycle output will show whether an archetype was born.
-- `dream_consolidate` receives no Config, so archetype atoms are recorded under the global project id (the config default); for a non-global project they would be born under GLOBAL. Documented in code.
-- The born-archetype count is not stored in `dream_log.bin` (the 44-byte cycle record predates it and old logs must stay readable); loaded cycles report 0.
+- `dream_consolidate_for_project` receives the configured `project_id` from CLI, MCP, bridge, inner life, and autonomous callers; the legacy `dream_consolidate` wrapper still defaults to `GLOBAL`.
+- The born-archetype count (`emerged_archetypes`) is persisted in the `DRM2` `dream_log.bin` format (48-byte cycle record); legacy `DRM1` 44-byte logs remain readable and report 0 for older cycles.
 
 
 ---
@@ -122,13 +122,13 @@ Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rus
 
 | Metric | Value |
 |---|---|
-| Lines of code (`src/**/*.rs`) | 92,965 (112 files, counted 2026-12-18) |
+| Lines of code (`src/**/*.rs`) | 93,046 (112 files, counted 2026-12-18) |
 | Memory blocks (demo corpus) | 1,285,288 |
 | Blocks (benchmark corpus) | 28,679 |
 | Depths / Layers | 9 (D0–D8) / 12 |
 | Binary size | about 16 MB (local Linux release build, 2026-12-12; platform builds in Releases) |
 | WASM bundle | 151.6 KB |
-| Tests | 666 library tests on Windows / 672 on Linux + 35 integration tests (2026-12-18; plus hook suites) |
+| Tests | 667 library tests on Windows / 672 on Linux + 35 integration tests (2026-12-18; plus hook suites) |
 
 ### Block Distribution (demo corpus)
 
@@ -210,7 +210,7 @@ docker run -p 8080:8080 microscope-memory
 | **Pattern Recognition** | `pattern_recognition.rs` | 1,149 | Sequence, temporal, and structural pattern detection |
 | **Attention** | `attention.rs` | 587 | Attention mechanisms |
 | **Reconsolidation** | `reconsolidation.rs` | 261 | Every recall transforms the memory (like a real brain) |
-| **Dream** | `dream.rs` | 1,627 | Consolidation and pruning during idle states |
+| **Dream** | `dream.rs` | 1,698 | Consolidation and pruning during idle states |
 
 ### The Cognitive Gradient
 
@@ -510,7 +510,7 @@ const results = mem.recall("quantum computing", 5);
 
 ### Unit Tests
 ```bash
-cargo test            # Library tests (666 on Windows / 672 on Linux, 2026-12-18) + integration (35) & hook suites
+cargo test            # Library tests (667 on Windows / 672 on Linux, 2026-12-18) + integration (35) & hook suites
 cargo test --lib      # Library tests only
 cargo test --test integration
 ```

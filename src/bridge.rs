@@ -1747,11 +1747,12 @@ async fn dream_consolidation(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let block_count = reader.block_count;
     drop(reader);
-    match crate::dream::dream_consolidate(
+    match crate::dream::dream_consolidate_for_project(
         output_dir,
         block_count,
         state.config.index.max_blocks,
         state.config.index.protect_min_importance,
+        &state.config.project_id.0,
     ) {
         Ok(cycle) => {
             // Spine-busz: az álom-ciklus jegyzése (DREAM_CYCLES +1,

@@ -1551,6 +1551,7 @@ impl FileLock {
 
     fn acquire_inner(lock_path: &Path, timeout: std::time::Duration) -> Result<Self, String> {
         let deadline = std::time::Instant::now() + timeout;
+        let mut backoff_ms: u64 = 2;
         loop {
             match fs::OpenOptions::new()
                 .write(true)
@@ -1588,7 +1589,9 @@ impl FileLock {
                             lock_path.display()
                         ));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    let jitter = u64::from(std::process::id() & 1);
+                    std::thread::sleep(std::time::Duration::from_millis(backoff_ms + jitter));
+                    backoff_ms = (backoff_ms * 2).min(25);
                 }
                 Err(e) => return Err(format!("lock acquire: {}", e)),
             }

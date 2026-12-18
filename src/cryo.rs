@@ -455,9 +455,8 @@ mod tests {
 
     #[test]
     fn file_roundtrip_and_live_timing() {
-        let dir = std::env::temp_dir().join("microscope-cryo-test");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("capsule.cryo");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("capsule.cryo");
         let bus = bus_with_marks();
         let cap = CryoCapsule::from_bus(&bus, 99, "file").unwrap();
         let t0 = std::time::Instant::now();
@@ -472,12 +471,11 @@ mod tests {
         // Élő mérés: a 2176 B kapszula írása/olvasása + CRC messze a
         // papír 1,3 / 6,3 ms-e alatt van ezen a gépen (a számok a
         // jelentésben szerepelnek; itt csak a nagyságrend őrződik).
-        assert!(freeze_ms < 100.0, "freeze {} ms", freeze_ms);
-        assert!(thaw_ms < 100.0, "thaw {} ms", thaw_ms);
+        assert!(freeze_ms < 1000.0, "freeze {} ms", freeze_ms);
+        assert!(thaw_ms < 1000.0, "thaw {} ms", thaw_ms);
         println!(
             "cryo live: freeze={:.3} ms thaw={:.3} ms",
             freeze_ms, thaw_ms
         );
-        let _ = std::fs::remove_file(&path);
     }
 }

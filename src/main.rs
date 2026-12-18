@@ -6477,11 +6477,12 @@ async fn async_main() {
             let output_dir = Path::new(&config.paths.output_dir);
             let reader = open_reader(&config);
             println!("{}", "DREAM CONSOLIDATION — MIRA ÁLMA".cyan().bold());
-            match microscope_memory::dream::dream_consolidate(
+            match microscope_memory::dream::dream_consolidate_for_project(
                 output_dir,
                 reader.block_count,
                 config.index.max_blocks,
                 config.index.protect_min_importance,
+                &config.project_id.0,
             ) {
                 Ok(cycle) => {
                     let mut dream_state =

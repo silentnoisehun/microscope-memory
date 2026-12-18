@@ -55,9 +55,8 @@ pub struct DreamCycle {
     pub pruned_activations: u32,
     pub consolidated_patterns: u32,
     /// Archetypes emerged during this cycle's consolidation-gated
-    /// detection (2026-12-18). Not persisted in dream_log.bin: the
-    /// 44-byte cycle record predates it and old logs must keep
-    /// parsing; loaded cycles report 0.
+    /// detection (2026-12-18). Persisted in DRM2 `dream_log.bin`;
+    /// legacy DRM1 records default to 0.
     pub emerged_archetypes: u32,
     pub forgotten_blocks: u32,
     pub energy_before: f32,
@@ -82,21 +81,33 @@ pub struct DreamStats {
 
 // ─── DreamState I/O ─────────────────────────────────
 
-const CYCLE_BYTES: usize = 44; // 8+4+4+4+4+4+4+4+4+4
+const CYCLE_BYTES_V1: usize = 44; // 8+4+4+4+4+4+4+4+4+4
+const CYCLE_BYTES_V2: usize = 48; // + emerged_archetypes (u32)
 
 impl DreamState {
     pub fn load_or_init(output_dir: &Path) -> Self {
         let path = output_dir.join("dream_log.bin");
         if let Ok(data) = fs::read(&path) {
-            if data.len() >= 16 && &data[0..4] == b"DRM1" {
+            if data.len() >= 16 && (&data[0..4] == b"DRM1" || &data[0..4] == b"DRM2") {
+                let is_v2 = &data[0..4] == b"DRM2";
+                let rec_size = if is_v2 {
+                    CYCLE_BYTES_V2
+                } else {
+                    CYCLE_BYTES_V1
+                };
                 let cycle_count = read_u32(&data, 4) as usize;
                 let last_dream_ms = read_u64(&data, 8);
                 let mut cycles = Vec::with_capacity(cycle_count);
                 for i in 0..cycle_count {
-                    let off = 16 + i * CYCLE_BYTES;
-                    if off + CYCLE_BYTES > data.len() {
+                    let off = 16 + i * rec_size;
+                    if off + rec_size > data.len() {
                         break;
                     }
+                    let (emerged_archetypes, tail_off) = if is_v2 {
+                        (read_u32(&data, off + 32), off + 36)
+                    } else {
+                        (0, off + 32)
+                    };
                     cycles.push(DreamCycle {
                         timestamp_ms: read_u64(&data, off),
                         duration_ms: read_u32(&data, off + 8),
@@ -105,10 +116,10 @@ impl DreamState {
                         pruned_pairs: read_u32(&data, off + 20),
                         pruned_activations: read_u32(&data, off + 24),
                         consolidated_patterns: read_u32(&data, off + 28),
-                        emerged_archetypes: 0,
-                        forgotten_blocks: read_u32(&data, off + 32),
-                        energy_before: read_f32(&data, off + 36),
-                        energy_after: read_f32(&data, off + 40),
+                        emerged_archetypes,
+                        forgotten_blocks: read_u32(&data, tail_off),
+                        energy_before: read_f32(&data, tail_off + 4),
+                        energy_after: read_f32(&data, tail_off + 8),
                     });
                 }
                 return Self {
@@ -125,8 +136,8 @@ impl DreamState {
 
     pub fn save(&self, output_dir: &Path) -> Result<(), String> {
         let path = output_dir.join("dream_log.bin");
-        let mut buf = Vec::with_capacity(16 + self.cycles.len() * CYCLE_BYTES);
-        buf.extend_from_slice(b"DRM1");
+        let mut buf = Vec::with_capacity(16 + self.cycles.len() * CYCLE_BYTES_V2);
+        buf.extend_from_slice(b"DRM2");
         buf.extend_from_slice(&(self.cycles.len() as u32).to_le_bytes());
         buf.extend_from_slice(&self.last_dream_ms.to_le_bytes());
         for c in &self.cycles {
@@ -137,6 +148,7 @@ impl DreamState {
             buf.extend_from_slice(&c.pruned_pairs.to_le_bytes());
             buf.extend_from_slice(&c.pruned_activations.to_le_bytes());
             buf.extend_from_slice(&c.consolidated_patterns.to_le_bytes());
+            buf.extend_from_slice(&c.emerged_archetypes.to_le_bytes());
             buf.extend_from_slice(&c.forgotten_blocks.to_le_bytes());
             buf.extend_from_slice(&c.energy_before.to_le_bytes());
             buf.extend_from_slice(&c.energy_after.to_le_bytes());
@@ -188,6 +200,24 @@ pub fn dream_consolidate(
     block_count: usize,
     max_blocks: usize,
     protect_min_importance: u8,
+) -> Result<DreamCycle, String> {
+    dream_consolidate_for_project(
+        output_dir,
+        block_count,
+        max_blocks,
+        protect_min_importance,
+        &crate::types::ProjectId::GLOBAL.0,
+    )
+}
+
+/// Run a full dream consolidation cycle with explicit project attribution
+/// for newly emerged archetype atoms.
+pub fn dream_consolidate_for_project(
+    output_dir: &Path,
+    block_count: usize,
+    max_blocks: usize,
+    protect_min_importance: u8,
+    project_id: &[u8; 16],
 ) -> Result<DreamCycle, String> {
     let t0 = now_ms();
 
@@ -341,12 +371,7 @@ pub fn dream_consolidate(
                 let texts: Vec<&str> = (0..reader.block_count).map(|i| reader.text(i)).collect();
                 let mut archetypes = crate::archetype::ArchetypeState::load_or_init(output_dir);
                 let emerged = archetypes.detect_in_consolidation(
-                    output_dir,
-                    &crate::types::ProjectId::GLOBAL.0,
-                    &resonance,
-                    &hebb,
-                    &headers,
-                    &texts,
+                    output_dir, project_id, &resonance, &hebb, &headers, &texts,
                 );
                 archetypes.decay();
                 if let Err(e) = archetypes.save(output_dir) {
@@ -1620,5 +1645,54 @@ mod tests {
         assert_eq!(stats.total_pruned_pairs, 8);
         assert_eq!(stats.total_strengthened, 5);
         assert_eq!(stats.total_replayed, 18);
+    }
+
+    #[test]
+    fn dream_log_v1_compat_and_v2_emerged_archetypes_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Legacy DRM1 (44-byte record) still loads cleanly with emerged_archetypes = 0.
+        let mut v1 = Vec::with_capacity(16 + CYCLE_BYTES_V1);
+        v1.extend_from_slice(b"DRM1");
+        v1.extend_from_slice(&1u32.to_le_bytes());
+        v1.extend_from_slice(&1234u64.to_le_bytes());
+        v1.extend_from_slice(&1234u64.to_le_bytes()); // timestamp_ms
+        v1.extend_from_slice(&12u32.to_le_bytes()); // duration_ms
+        v1.extend_from_slice(&3u32.to_le_bytes()); // replayed_fingerprints
+        v1.extend_from_slice(&4u32.to_le_bytes()); // strengthened_pairs
+        v1.extend_from_slice(&5u32.to_le_bytes()); // pruned_pairs
+        v1.extend_from_slice(&6u32.to_le_bytes()); // pruned_activations
+        v1.extend_from_slice(&7u32.to_le_bytes()); // consolidated_patterns
+        v1.extend_from_slice(&8u32.to_le_bytes()); // forgotten_blocks
+        v1.extend_from_slice(&9.5f32.to_le_bytes()); // energy_before
+        v1.extend_from_slice(&7.5f32.to_le_bytes()); // energy_after
+        fs::write(tmp.path().join("dream_log.bin"), &v1).unwrap();
+
+        let loaded_v1 = DreamState::load_or_init(tmp.path());
+        assert_eq!(loaded_v1.cycles.len(), 1);
+        assert_eq!(loaded_v1.cycles[0].emerged_archetypes, 0);
+        assert_eq!(loaded_v1.cycles[0].forgotten_blocks, 8);
+
+        // Save writes DRM2 (48-byte record) preserving emerged_archetypes.
+        let state_v2 = DreamState {
+            cycles: vec![DreamCycle {
+                timestamp_ms: 5000,
+                duration_ms: 25,
+                replayed_fingerprints: 11,
+                strengthened_pairs: 2,
+                pruned_pairs: 1,
+                pruned_activations: 0,
+                consolidated_patterns: 3,
+                emerged_archetypes: 4,
+                forgotten_blocks: 2,
+                energy_before: 12.0,
+                energy_after: 10.0,
+            }],
+            last_dream_ms: 5000,
+        };
+        state_v2.save(tmp.path()).unwrap();
+        let loaded_v2 = DreamState::load_or_init(tmp.path());
+        assert_eq!(loaded_v2.cycles.len(), 1);
+        assert_eq!(loaded_v2.cycles[0].emerged_archetypes, 4);
+        assert_eq!(loaded_v2.cycles[0].forgotten_blocks, 2);
     }
 }

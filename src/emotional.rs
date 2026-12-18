@@ -106,7 +106,7 @@ pub fn emotional_field(reader: &MicroscopeReader, hebb: &HebbianState) -> Option
         total_energy += energy;
         active_count += 1;
 
-        if hottest_idx.is_none() || energy > hottest_idx.unwrap().1 {
+        if hottest_idx.is_none_or(|(_, hottest)| energy > hottest) {
             hottest_idx = Some((i, energy));
         }
     }

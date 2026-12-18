@@ -320,7 +320,7 @@ impl IntentPipeline {
             let strongest = absentia
                 .records
                 .iter()
-                .max_by(|a, b| a.absence_score.partial_cmp(&b.absence_score).unwrap());
+                .max_by(|a, b| a.absence_score.total_cmp(&b.absence_score));
             if let Some(rec) = strongest {
                 audit_chain.push(IntentAuditStep {
                     timestamp_ms: ts,

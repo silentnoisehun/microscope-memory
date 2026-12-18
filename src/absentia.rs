@@ -173,7 +173,7 @@ impl AbsentiaState {
             .filter(|(_, r)| r.energy > 0.3)
             .map(|(i, r)| (i as u32, r.energy))
             .collect();
-        active_blocks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        active_blocks.sort_by(|a, b| b.1.total_cmp(&a.1));
         active_blocks.truncate(50); // top 50
 
         // Páronként ellenőrizzük

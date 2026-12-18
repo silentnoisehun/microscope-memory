@@ -441,7 +441,7 @@ impl ArchetypeState {
             };
 
             let score = overlap * coverage * archetype.strength;
-            if score > 0.0 && (best.is_none() || score > best.unwrap().1) {
+            if score > 0.0 && best.is_none_or(|(_, best_score)| score > best_score) {
                 best = Some((i, score));
             }
         }

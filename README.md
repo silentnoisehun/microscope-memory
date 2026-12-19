@@ -145,7 +145,13 @@ Limits, stated plainly:
 
 Microscope Memory is a **cognitive memory engine** that models how a biological brain remembers, forgets, and learns. It runs a **12-layer memory architecture** (with 13 cognitive modules) across **9 hierarchical depths** (D0–D8) with **1.28 million blocks** — backed by pure binary storage (`mmap`, `SIMD`, zero JSON at the storage layer; JSON is only used on external HTTP/MCP wire APIs).
 
-Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rust binary (about 16 MB for the local Linux release build measured 2026-12-12; see Releases for platform builds).
+Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rust binary (about 16 MB for the local Linux release build measured 2026-12-12; see Releases for platform builds) — not as a metaphor for marketing, but mapped directly to separate modules in `src/`:
+
+- **Hippocampus** (`src/hippocampus.rs`, `src/working_memory.rs`, `src/dream.rs`): episodic working memory and offline dream consolidation that transfers session traces into long-term claims with explicit `DerivedFrom` provenance.
+- **Neocortex** (`src/thought_graph.rs`, `src/archetype.rs`, `src/aware_graph.rs`, `long_term` / `associative` layers): layered semantic storage, thought-graph crystals, threshold-gated archetypes, and weighted routing.
+- **Amygdala** (`src/emotional_21d.rs`, `src/salience.rs`): 21-dimensional affect/PAD weighting and salience scoring that govern retention and prioritisation.
+
+Note on measurement scope: the LongMemEval-S retrieval benchmark above isolates the **retrieval and ranking** path; the cognitive layers (`dream`, `emotional_21d`, `archetype`, `wavefield`, `genome_sign`, etc.) are covered by unit and invariant tests in `cargo test`, not yet by a separate downstream agent A/B benchmark.
 
 | Metric | Value |
 |---|---|

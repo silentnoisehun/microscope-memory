@@ -136,3 +136,104 @@ fn relevance_quality_gate() {
         "baseline={baseline:?}, improved={improved:?}"
     );
 }
+
+fn ranked_hit(
+    distance: f32,
+    index: usize,
+    text: &str,
+    layer_id: u8,
+) -> microscope_memory::retrieval::RankedHit {
+    microscope_memory::retrieval::RankedHit {
+        id: microscope_memory::retrieval::MemoryId::Main(index),
+        distance,
+        text: text.to_string(),
+        layer_id,
+        importance: 5,
+    }
+}
+
+/// Regression gate for commit 21bd383 (-3.15 NDCG@10 LongMemEval-S drop):
+/// General retrieval queries without explicit present-state markers
+/// ("most", "jelenleg", "még", "now", "currently", "still") must NOT
+/// promote lower-ranked correction/update hits above top semantic matches.
+#[test]
+fn boost_gating_regression_general_query_does_not_promote_correction() {
+    use microscope_memory::retrieval::apply_update_temporal_promotion;
+
+    for general_query in [
+        "Hol lakik Zsófi?",
+        "Where does Alice work?",
+        "What is the user's favorite coffee?",
+    ] {
+        let mut hits = vec![
+            ranked_hit(0.81, 0, "Alice works at a small bakery in Portland.", 1),
+            ranked_hit(0.85, 1, "Zsófi Győrben lakik, a folyó közelében.", 1),
+            ranked_hit(0.89, 2, "User drinks black espresso every morning.", 1),
+            ranked_hit(
+                0.96,
+                3,
+                "Update: Alice no longer works at the bakery, she moved to a studio.",
+                1,
+            ),
+            ranked_hit(
+                0.97,
+                4,
+                "Zsófi elköltözött: már nem Győrben lakik, hanem Pécsen.",
+                1,
+            ),
+        ];
+        apply_update_temporal_promotion(&mut hits, general_query);
+        assert_eq!(
+            hits[0].text, "Alice works at a small bakery in Portland.",
+            "general query {general_query:?} must not promote correction turn to #1"
+        );
+    }
+}
+
+#[test]
+fn boost_gating_regression_explicit_present_and_historical_queries() {
+    use microscope_memory::retrieval::apply_update_temporal_promotion;
+
+    let mut present_hits = vec![
+        ranked_hit(0.90, 0, "Zsófi Győrben lakik, a folyó közelében.", 1),
+        ranked_hit(
+            0.94,
+            1,
+            "Zsófi elköltözött: már nem Győrben lakik, hanem Pécsen.",
+            1,
+        ),
+    ];
+    apply_update_temporal_promotion(&mut present_hits, "Hol lakik Zsófi most?");
+    assert!(
+        present_hits[0].text.contains("Pécsen"),
+        "explicit present query should promote correction: {:?}",
+        present_hits[0].text
+    );
+
+    let mut historical_hits = vec![
+        ranked_hit(0.90, 0, "Zsófi Győrben lakik, a folyó közelében.", 1),
+        ranked_hit(
+            0.94,
+            1,
+            "Zsófi elköltözött: már nem Győrben lakik, hanem Pécsen.",
+            1,
+        ),
+    ];
+    apply_update_temporal_promotion(&mut historical_hits, "Hol lakott Zsófi régen?");
+    assert!(
+        historical_hits[0].text.contains("folyó közelében"),
+        "historical query must keep historical fact first: {:?}",
+        historical_hits[0].text
+    );
+
+    let mut when_hits = vec![
+        ranked_hit(0.90, 0, "Zsófi minden vasárnap sétál.", 1),
+        ranked_hit(0.95, 1, "Zsófi 2024 tavaszán tanult meg úszni.", 1),
+    ];
+    apply_update_temporal_promotion(&mut when_hits, "Mikor tanult meg Zsófi úszni?");
+    assert!(
+        when_hits[0].text.contains("2024"),
+        "when query should promote year hit: {:?}",
+        when_hits[0].text
+    );
+}

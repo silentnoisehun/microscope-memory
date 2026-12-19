@@ -1763,7 +1763,7 @@ fn identity_answer_hit(hit: &RankedHit) -> bool {
     }
 }
 
-fn apply_update_temporal_promotion(hits: &mut [RankedHit], query: &str) {
+pub fn apply_update_temporal_promotion(hits: &mut [RankedHit], query: &str) {
     if hits.len() < 2 {
         return;
     }

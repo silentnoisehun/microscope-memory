@@ -16,6 +16,33 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+
+fn cached_reader_map() -> &'static Mutex<HashMap<std::path::PathBuf, crate::bridge::CachedReader>> {
+    static MAP: OnceLock<Mutex<HashMap<std::path::PathBuf, crate::bridge::CachedReader>>> =
+        OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn open_cached_reader(config: &Config) -> Result<Arc<MicroscopeReader>, String> {
+    let key = std::path::PathBuf::from(&config.paths.output_dir);
+    let cache = {
+        let mut map = cached_reader_map()
+            .lock()
+            .map_err(|_| "mcp reader cache lock poisoned".to_string())?;
+        map.entry(key).or_default().clone()
+    };
+    cache.get(config)
+}
+
+fn invalidate_cached_reader(config: &Config) {
+    let key = std::path::PathBuf::from(&config.paths.output_dir);
+    if let Ok(map) = cached_reader_map().lock() {
+        if let Some(cache) = map.get(&key) {
+            cache.invalidate();
+        }
+    }
+}
 
 /// Tools that mutate memory or run side-effecting operations. Hidden from
 /// `tools/list` and rejected by `tools/call` in read-only (public demo) mode.
@@ -416,7 +443,7 @@ pub(crate) fn is_write_tool(name: &str) -> bool {
 }
 
 fn tool_status(config: &Config) -> Result<String, String> {
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
 
     let append_path = Path::new(&config.paths.output_dir).join("append.bin");
     let appended = read_append_log(&append_path);
@@ -1532,7 +1559,7 @@ fn tool_mql_query(config: &Config, args: &Value) -> Result<String, String> {
         .and_then(|v: &Value| v.as_str())
         .ok_or("Missing required parameter: mql")?;
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let append_path = Path::new(&config.paths.output_dir).join("append.bin");
     let appended = read_append_log(&append_path);
 
@@ -1584,7 +1611,8 @@ fn tool_build(config: &Config, args: &Value) -> Result<String, String> {
     let emotions_path = Path::new(&config.paths.output_dir).join("emotions.bin");
     let _ = std::fs::remove_file(emotions_path);
 
-    let reader = MicroscopeReader::open(config)?;
+    invalidate_cached_reader(config);
+    let reader = open_cached_reader(config)?;
     Ok(format!(
         "Build complete: {} blocks across {} depths\nAppend log cleared.",
         reader.block_count,
@@ -1611,7 +1639,7 @@ fn tool_look(config: &Config, args: &Value) -> Result<String, String> {
         .ok_or("Missing required parameter: zoom")? as u8;
     let k = args.get("k").and_then(|v: &Value| v.as_u64()).unwrap_or(10) as usize;
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let config_clone = config.clone();
     let results = reader.look(&config_clone, x, y, z, zoom, k);
 
@@ -1862,9 +1890,10 @@ fn tool_consolidate(config: &Config, args: &Value) -> Result<String, String> {
 fn tool_dream(config: &Config, args: &Value) -> Result<String, String> {
     gate_mcp_action(config, "memory_dream", "dream", "mcp", "dream", args)?;
     let output_dir = Path::new(&config.paths.output_dir);
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let block_count = reader.block_count;
     drop(reader);
+    invalidate_cached_reader(config);
 
     match crate::dream::dream_consolidate_for_project(
         output_dir,
@@ -1989,7 +2018,7 @@ fn tool_ping(config: &Config, args: &Value) -> Result<String, String> {
         .ok_or("Missing required parameter: query")?;
 
     // Quick recall with low k for fast context
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let append_path = output_dir.join("append.bin");
     let appended = read_append_log(&append_path);
@@ -2060,7 +2089,7 @@ fn tool_ping(config: &Config, args: &Value) -> Result<String, String> {
 // ─── Auto-Context Tool ─────────────────────────────
 
 fn tool_auto_context(config: &Config, _args: &Value) -> Result<String, String> {
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let ctx = crate::auto_context::build_with_config(output_dir, &reader, &config.search);
     Ok(crate::auto_context::render(&ctx))
@@ -2166,7 +2195,7 @@ fn tool_radial(config: &Config, args: &Value) -> Result<String, String> {
     let radius = args.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.1) as f32;
     let k = args.get("k").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let result_set = reader.radial_search(config, x, y, z, depth, radius, k);
     let append_path = Path::new(&config.paths.output_dir).join("append.bin");
     let appended = read_append_log(&append_path);
@@ -2247,7 +2276,7 @@ fn tool_soft(config: &Config, args: &Value) -> Result<String, String> {
         .ok_or("Missing: zoom")? as u8;
     let k = args.get("k").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let config_clone = config.clone();
     let results = reader.look_soft(&config_clone, x, y, z, zoom, k, config.search.zoom_weight);
     let append_path = Path::new(&config.paths.output_dir).join("append.bin");
@@ -2302,7 +2331,7 @@ fn tool_think(config: &Config, args: &Value) -> Result<String, String> {
         .ok_or("Missing: query")?;
     let max_steps = args.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let mut chain = crate::sequential_thinking::ThinkingChain::new(max_steps);
     chain.brainstorm(&reader, config, query);
 
@@ -2318,7 +2347,7 @@ fn tool_think(config: &Config, args: &Value) -> Result<String, String> {
 // ─── Hebbian Tool ───────────────────────────────────
 
 fn tool_hebbian(config: &Config, _args: &Value) -> Result<String, String> {
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let hebb = crate::hebbian::HebbianState::load_or_init(output_dir, reader.block_count);
     let stats = hebb.stats();
@@ -2361,7 +2390,7 @@ fn tool_hebbian(config: &Config, _args: &Value) -> Result<String, String> {
 
 fn tool_hottest(config: &Config, args: &Value) -> Result<String, String> {
     let k = args.get("k").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let hebb = crate::hebbian::HebbianState::load_or_init(output_dir, reader.block_count);
     let hot = hebb.hottest_blocks(k);
@@ -2517,7 +2546,7 @@ fn tool_attention(config: &Config, _args: &Value) -> Result<String, String> {
 // ─── Introspect Tool ────────────────────────────────
 
 fn tool_introspect(config: &Config, _args: &Value) -> Result<String, String> {
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let reflection = crate::self_reflect::introspect(config, &reader, output_dir);
     Ok(crate::self_reflect::format_reflection(&reflection))
@@ -2526,7 +2555,7 @@ fn tool_introspect(config: &Config, _args: &Value) -> Result<String, String> {
 // ─── Self Model Tool ───────────────────────────────
 
 fn tool_self_model(config: &Config, _args: &Value) -> Result<String, String> {
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let mut self_model = crate::self_model::SelfModel::load_or_init(output_dir);
     let snap = self_model.take_snapshot(config, &reader, output_dir);
@@ -2537,7 +2566,7 @@ fn tool_self_model(config: &Config, _args: &Value) -> Result<String, String> {
 // ─── Curiosity Tool ─────────────────────────────────
 
 fn tool_curiosity(config: &Config, _args: &Value) -> Result<String, String> {
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let mut curiosity = crate::curiosity::CuriosityState::load_or_init(output_dir);
     let queries = curiosity.generate_queries(config, &reader, output_dir);
@@ -2550,7 +2579,7 @@ fn tool_curiosity(config: &Config, _args: &Value) -> Result<String, String> {
 // ─── Monologue Tool ─────────────────────────────────
 
 fn tool_monologue(config: &Config, _args: &Value) -> Result<String, String> {
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let mut monologue = crate::inner_monologue::MonologueState::load_or_init(output_dir);
     let entry = monologue.generate_monologue(config, &reader, output_dir);
@@ -2561,7 +2590,7 @@ fn tool_monologue(config: &Config, _args: &Value) -> Result<String, String> {
 
 fn tool_stories(config: &Config, args: &Value) -> Result<String, String> {
     let k = args.get("k").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
-    let _reader = MicroscopeReader::open(config)?;
+    let _reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let nm = crate::narrative_memory::NarrativeMemory::load_or_init(output_dir);
 
@@ -2587,7 +2616,7 @@ fn tool_daydream(config: &Config, args: &Value) -> Result<String, String> {
     let seed = args.get("seed").and_then(|v| v.as_str()).unwrap_or("");
     let steps = args.get("steps").and_then(|v| v.as_u64()).unwrap_or(3) as usize;
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
 
     let seed_text = if seed.is_empty() {
@@ -2641,7 +2670,7 @@ fn tool_hyperfocus(config: &Config, args: &Value) -> Result<String, String> {
         .and_then(|v| v.as_str())
         .unwrap_or("research");
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let _output_dir = Path::new(&config.paths.output_dir);
 
     // Store hyperfocus intent
@@ -2683,7 +2712,7 @@ fn tool_hyperfocus(config: &Config, args: &Value) -> Result<String, String> {
 // ─── Emotional Field Tool ───────────────────────────
 
 fn tool_emotional_field(config: &Config, _args: &Value) -> Result<String, String> {
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let hebb = crate::hebbian::HebbianState::load_or_init(output_dir, reader.block_count);
 
@@ -2731,7 +2760,7 @@ fn tool_embed(config: &Config, args: &Value) -> Result<String, String> {
 
     use crate::embedding_index::EmbeddingIndex;
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let emb_path = output_dir.join("embeddings.bin");
 
@@ -2817,7 +2846,7 @@ fn tool_similar(config: &Config, args: &Value) -> Result<String, String> {
         .ok_or("Missing: text")?;
     let k = args.get("k").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let table = crate::fingerprint::LinkTable::load(output_dir)
         .ok_or("fingerprints.idx not found — run 'fingerprint' first")?;
@@ -2858,7 +2887,7 @@ fn tool_links(config: &Config, args: &Value) -> Result<String, String> {
         .and_then(|v| v.as_u64())
         .ok_or("Missing: block_index")? as usize;
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let table = crate::fingerprint::LinkTable::load(output_dir)
         .ok_or("fingerprints.idx not found — run 'fingerprint' first")?;
@@ -3158,7 +3187,7 @@ fn tool_code_graph(config: &Config, args: &Value) -> Result<String, String> {
 // ─── Fingerprint Tool ───────────────────────────────
 
 fn tool_fingerprint(config: &Config, _args: &Value) -> Result<String, String> {
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
 
     let texts: Vec<&str> = (0..reader.block_count).map(|i| reader.text(i)).collect();
@@ -3262,7 +3291,7 @@ fn tool_mirror(config: &Config, _args: &Value) -> Result<String, String> {
     );
 
     if let Some((idx, strength)) = stats.strongest_block {
-        let reader = MicroscopeReader::open(config)?;
+        let reader = open_cached_reader(config)?;
         let text = reader.text(idx as usize);
         output.push_str(&format!(
             "Strongest:          block #{} (str={:.3}) {}\n",
@@ -3403,7 +3432,7 @@ fn tool_temporal_patterns(config: &Config, _args: &Value) -> Result<String, Stri
 // ─── Modalities Tool ────────────────────────────────
 
 fn tool_modalities(config: &Config, _args: &Value) -> Result<String, String> {
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let _output_dir = Path::new(&config.paths.output_dir);
 
     let mut output = format!(
@@ -3450,7 +3479,8 @@ fn tool_rebuild(config: &Config, args: &Value) -> Result<String, String> {
     gate_mcp_action(config, "memory_rebuild", "index", "mcp", "rebuild", args)?;
     let outcome = crate::build::rebuild_pending(config, true, true)
         .map_err(|e| format!("Rebuild failed: {}", e))?;
-    let reader = MicroscopeReader::open(config)?;
+    invalidate_cached_reader(config);
+    let reader = open_cached_reader(config)?;
     Ok(format!(
         "Rebuild complete: {} blocks across {} depths.\nAppend log cleared after consolidating {} entries.",
         reader.block_count,
@@ -3514,7 +3544,7 @@ fn tool_store_data(config: &Config, args: &Value) -> Result<String, String> {
 
 fn tool_resonant(config: &Config, args: &Value) -> Result<String, String> {
     let k = args.get("k").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let mirror = crate::mirror::MirrorState::load_or_init(output_dir);
     let top = mirror.most_resonant(k);
@@ -3551,7 +3581,7 @@ fn tool_autonomous(config: &Config, args: &Value) -> Result<String, String> {
     let interval = args.get("interval").and_then(|v| v.as_u64()).unwrap_or(30);
     let max_cycles = args.get("max_cycles").and_then(|v| v.as_u64());
 
-    let reader = MicroscopeReader::open(config)?;
+    let reader = open_cached_reader(config)?;
     let output_dir = Path::new(&config.paths.output_dir);
 
     let mut output = format!(

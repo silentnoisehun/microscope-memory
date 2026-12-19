@@ -1768,13 +1768,6 @@ fn apply_update_temporal_promotion(hits: &mut [RankedHit], query: &str) {
         return;
     }
     let query_tokens = word_tokens(query);
-    // A question is about the current state when it says so ("most",
-    // "jelenleg", "még", "still", ...) — or when it does not ask about
-    // the past at all. "Hol lakik X?" wants where X lives now; only an
-    // explicit historical marker ("régen", "korábban", "volt", a year)
-    // turns the update promotion off. Held-out diagnosis: "Sakkozik
-    // még ...?" and "Mivel jár munkába?" carried no "most/jelenleg",
-    // so the old gate never fired and the stale fact answered first.
     let historical_query = query_tokens.iter().any(|t| {
         matches!(
             t.as_str(),
@@ -1790,7 +1783,19 @@ fn apply_update_temporal_promotion(hits: &mut [RankedHit], query: &str) {
                 | "when"
         )
     }) || contains_year(query);
-    let current_query = !historical_query;
+    // Explicit present-state gate (2026-12-19): firing on every
+    // `!historical_query` caused general retrieval questions without
+    // past markers to promote unrelated correction turns from top-60
+    // (-3.15 NDCG@10 overall, -14.82 on single-session-user). Require
+    // an explicit present-state marker so targeted "now/still" queries
+    // still get update promotion without hurting general recall.
+    let explicit_present = query_tokens.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "most" | "jelenleg" | "még" | "now" | "currently" | "still"
+        )
+    });
+    let current_query = !historical_query && explicit_present;
     let when_query = query_tokens
         .iter()
         .any(|t| matches!(t.as_str(), "mikor" | "when"));
@@ -3068,9 +3073,10 @@ mod tests {
     }
 
     #[test]
-    fn helyett_and_abbahagyta_corrections_promote_without_most() {
-        // No "most/jelenleg" in either question: present-state is the
-        // default, only an explicit historical marker turns it off.
+    fn explicit_present_markers_gate_update_promotion() {
+        // Without an explicit present-state marker ("most", "jelenleg",
+        // "még", "now", "currently", "still"), update promotion stays
+        // off so general queries are not hijacked by unrelated updates.
         let mut hits = vec![
             hit(0.80, 0, "Réka Szegeden lakik egy kis lakásban."),
             hit(0.82, 1, "Réka kedvenc évszaka az ősz."),
@@ -3081,6 +3087,9 @@ mod tests {
             ),
         ];
         apply_update_temporal_promotion(&mut hits, "Hol lakik Réka?");
+        assert!(hits[0].text.contains("Szegeden"), "got: {}", hits[0].text);
+
+        apply_update_temporal_promotion(&mut hits, "Hol lakik Réka jelenleg?");
         assert!(hits[0].text.contains("Budapestre"), "got: {}", hits[0].text);
 
         let mut hits = vec![

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-19
+
+### Added
+
+- **Per-claim provenance (`DerivedFrom`) and explicit revocation (`Revokes`)** (`src/memory_atom.rs`): fixed-point revocation propagation with in-place `[visszavonva]` redaction across auto-context and recall, plus automatic supporter recording in CLI/MCP/bridge consolidation (`DRM2` `dream_log.bin`).
+- **Threshold-gated archetype crystallisation and atomic crystals** (`src/dream.rs`, `src/archetype.rs`, `src/thought_graph.rs`): co-activation seeding and idempotent `dream_consolidate_for_project` emergence (`CONSOLIDATION_MIN_ACTIVATIONS = 2`).
+- **Boost-gating regression tests** (`tests/relevance_benchmark.rs`): CI guard on `apply_update_temporal_promotion` for general, explicit present-state, historical, and `when` queries.
+
+### Changed
+
+- **Storage atomicity, caching, and cognitive wiring**: migrated fixed `.tmp` + `rename` paths to `atomic_write::write_atomic`, added `CachedReader` in `src/bridge.rs` and `src/mcp.rs`, and wired `WaveField`, `AwareGraph::route_consolidation_cycle`, opt-in `genome_sign`, and `enforcement`.
+- **LongMemEval-S (`all-MiniLM-L6-v2`, zero LLM, `n=470`)**: **58.16** NDCG@10 vs FAISS **52.20** (**+5.97**, 95% CI `[+4.11, +7.81]`; `T_R@10`: 79.8% vs 72.7%).
+
+### Fixed
+
+- **Explicit present-state gating for update promotion (`21bd383`)**: restricted `current_query` update promotion to explicit present markers (`most`, `jelenleg`, `még`, `now`, `currently`, `still`), fixing the −3.15 NDCG@10 LongMemEval-S regression.
+- **Windows `FileLock` contention, `clippy -D warnings`, and `wasm32` gates**: added exponential backoff on `PermissionDenied` (`src/reader.rs`) and resolved cross-target lint/compilation issues.
+
 ## [2.0.0] - 2026-11-30
 
 ### Fixed

@@ -174,10 +174,88 @@ async fn api_key_auth(
     Ok(next.run(req).await)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IndexStamp {
+    meta: Option<FileStamp>,
+    append: Option<FileStamp>,
+}
+
+impl IndexStamp {
+    fn capture(output_dir: &Path) -> Self {
+        Self {
+            meta: FileStamp::of(&output_dir.join("meta.bin")),
+            append: FileStamp::of(&output_dir.join("append.bin")),
+        }
+    }
+}
+
+type CachedEntry = (IndexStamp, Arc<MicroscopeReader>);
+
+/// Shared, lazily reopened `MicroscopeReader` cache keyed by `meta.bin` and
+/// `append.bin` size/mtime so resident HTTP requests skip reopening unchanged
+/// mmap files while automatically picking up appends and rebuilds.
+#[derive(Clone, Default)]
+pub struct CachedReader {
+    inner: Arc<Mutex<Option<CachedEntry>>>,
+}
+
+impl CachedReader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, config: &Config) -> Result<Arc<MicroscopeReader>, String> {
+        let stamp = IndexStamp::capture(Path::new(&config.paths.output_dir));
+        if let Ok(guard) = self.inner.lock() {
+            if let Some((cached_stamp, ref reader)) = *guard {
+                if cached_stamp == stamp {
+                    return Ok(Arc::clone(reader));
+                }
+            }
+        }
+        let fresh = Arc::new(MicroscopeReader::open(config)?);
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = Some((stamp, Arc::clone(&fresh)));
+        }
+        Ok(fresh)
+    }
+
+    pub fn invalidate(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = None;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
     pub active_project: Arc<Mutex<Option<ProjectId>>>,
+    pub reader_cache: CachedReader,
+}
+
+impl AppState {
+    fn reader(&self) -> Result<Arc<MicroscopeReader>, (StatusCode, String)> {
+        self.reader_cache
+            .get(&self.config)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
+    }
 }
 
 fn active_project_or_default(state: &AppState) -> ProjectId {
@@ -448,8 +526,7 @@ async fn switch_project(
         let output_dir = Path::new(&state.config.paths.output_dir);
         let meta_path = output_dir.join("meta.bin");
         if meta_path.exists() {
-            let reader = MicroscopeReader::open(&state.config)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            let reader = state.reader()?;
             let hot = (0..reader.block_count)
                 .filter(|&i| {
                     let h = reader.header(i);
@@ -499,8 +576,7 @@ async fn recall_request_handler(
         max_results: k,
     };
 
-    let reader = MicroscopeReader::open(&state.config)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let reader = state.reader()?;
     let (qx, qy, qz) = crate::content_coords_blended_with_config(
         &payload.query,
         "long_term",
@@ -768,8 +844,7 @@ fn recall_internal(
     k: usize,
     user_scope: Option<&str>,
 ) -> Result<Vec<MemoryResponse>, (StatusCode, String)> {
-    let reader = MicroscopeReader::open(&state.config)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let reader = state.reader()?;
 
     let (qx, qy, qz) = crate::content_coords_blended_with_config(
         query,
@@ -906,8 +981,7 @@ fn recall_internal(
 async fn get_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<StatusResponse>, (StatusCode, String)> {
-    let reader = MicroscopeReader::open(&state.config)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let reader = state.reader()?;
 
     let append_path = std::path::Path::new(&state.config.paths.output_dir).join("append.bin");
     let appended = crate::read_append_log(&append_path);
@@ -1499,8 +1573,7 @@ async fn find_memory(
     State(state): State<Arc<AppState>>,
     Query(params): Query<FindQuery>,
 ) -> Result<Json<Vec<FindResponse>>, (StatusCode, String)> {
-    let reader = MicroscopeReader::open(&state.config)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let reader = state.reader()?;
     let k = params.k.unwrap_or(10);
     let append_path = std::path::Path::new(&state.config.paths.output_dir).join("append.bin");
     let appended = crate::read_append_log(&append_path);
@@ -1542,8 +1615,7 @@ async fn look_memory(
     State(state): State<Arc<AppState>>,
     Query(params): Query<LookQuery>,
 ) -> Result<Json<Vec<LookResponse>>, (StatusCode, String)> {
-    let reader = MicroscopeReader::open(&state.config)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let reader = state.reader()?;
     let k = params.k.unwrap_or(10);
     let results = reader.look(&state.config, params.x, params.y, params.z, params.zoom, k);
     let mut response = Vec::new();
@@ -1572,8 +1644,7 @@ async fn mql_query(
     State(state): State<Arc<AppState>>,
     Query(params): Query<MqlQuery>,
 ) -> Result<Json<Vec<MqlResponse>>, (StatusCode, String)> {
-    let reader = MicroscopeReader::open(&state.config)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let reader = state.reader()?;
     let append_path = std::path::Path::new(&state.config.paths.output_dir).join("append.bin");
     let appended = crate::read_append_log(&append_path);
     let q = crate::query::parse(&params.mql);
@@ -1621,8 +1692,8 @@ async fn build_index(
         crate::build::build(&state.config, false, true)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
-    let reader = MicroscopeReader::open(&state.config)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.reader_cache.invalidate();
+    let reader = state.reader()?;
     let depths = reader.depth_ranges.iter().filter(|&&(_, c)| c > 0).count();
     Ok(Json(serde_json::json!({
         "status": "ok",
@@ -1794,10 +1865,10 @@ async fn dream_consolidation(
             ));
         }
     }
-    let reader = MicroscopeReader::open(&state.config)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let reader = state.reader()?;
     let block_count = reader.block_count;
     drop(reader);
+    state.reader_cache.invalidate();
     match crate::dream::dream_consolidate_for_project(
         output_dir,
         block_count,
@@ -1854,6 +1925,7 @@ pub async fn run(
     let state = Arc::new(AppState {
         config,
         active_project: Arc::new(Mutex::new(None)),
+        reader_cache: CachedReader::new(),
     });
 
     let cors = cors_layer(&state.config.server.cors_origin);
@@ -1929,6 +2001,7 @@ mod tests {
         Arc::new(AppState {
             config,
             active_project: Arc::new(Mutex::new(None)),
+            reader_cache: CachedReader::new(),
         })
     }
 
@@ -2048,6 +2121,7 @@ mod tests {
         let state = Arc::new(AppState {
             config: cfg,
             active_project: Arc::new(Mutex::new(None)),
+            reader_cache: CachedReader::new(),
         });
         let app = Router::new()
             .route("/mobile/recall", post(mobile_recall))
@@ -2193,6 +2267,44 @@ mod tests {
                 .and_then(|v| v.to_str().ok())
                 != Some("https://evil.example"),
             "the requester's origin must never be reflected"
+        );
+    }
+
+    #[test]
+    fn cached_reader_reuses_and_invalidates_on_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layers = tmp.path().join("layers");
+        let output = tmp.path().join("output");
+        std::fs::create_dir_all(&layers).unwrap();
+        std::fs::create_dir_all(&output).unwrap();
+        let mut config = Config::default();
+        config.paths.layers_dir = layers.to_string_lossy().to_string();
+        config.paths.output_dir = output.to_string_lossy().to_string();
+        crate::store_memory(&config, "first cached note", "long_term", 5).unwrap();
+        crate::build::build(&config, true, true).unwrap();
+
+        let cache = CachedReader::new();
+        let r1 = cache.get(&config).unwrap();
+        let r2 = cache.get(&config).unwrap();
+        assert!(
+            Arc::ptr_eq(&r1, &r2),
+            "unchanged index must reuse the same Arc<MicroscopeReader>"
+        );
+
+        // Appending changes append.bin stamp → cache must reopen.
+        crate::store_memory(&config, "second cached note", "long_term", 5).unwrap();
+        let r3 = cache.get(&config).unwrap();
+        assert!(
+            !Arc::ptr_eq(&r1, &r3),
+            "appending must invalidate cached reader"
+        );
+
+        // Explicit invalidation also forces a reopen.
+        cache.invalidate();
+        let r4 = cache.get(&config).unwrap();
+        assert!(
+            !Arc::ptr_eq(&r3, &r4),
+            "invalidate() must drop cached reader"
         );
     }
 }

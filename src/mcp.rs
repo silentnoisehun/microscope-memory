@@ -439,6 +439,13 @@ fn tool_status(config: &Config) -> Result<String, String> {
         "disabled"
     };
 
+    let output_dir = Path::new(&config.paths.output_dir);
+    let field = crate::wavefield::WaveField::load_or_init(output_dir);
+    let audit_sig_status = match crate::genome_sign::load_signatures(output_dir) {
+        Ok(sigs) => format!("signed ({} chunks)", sigs.len()),
+        Err(_) => "unsigned".to_string(),
+    };
+
     Ok(format!(
         "Microscope Memory Status\n\
          ========================\n\
@@ -453,6 +460,8 @@ fn tool_status(config: &Config) -> Result<String, String> {
          Features:\n\
          - Embedding provider: {}\n\
          - GPU acceleration: {}\n\
+         - WaveField: {} ticks, health={:.2}, frozen={}\n\
+         - Enforcement audit signing: {}\n\
          - Cosine echo filter: enabled (source_id + cosine similarity)",
         reader.block_count,
         hdr_kb,
@@ -461,7 +470,11 @@ fn tool_status(config: &Config) -> Result<String, String> {
         appended.len(),
         depth_info,
         embedding_provider,
-        gpu_status
+        gpu_status,
+        field.tick_count,
+        field.system_health,
+        field.frozen,
+        audit_sig_status
     ))
 }
 
@@ -1762,7 +1775,15 @@ fn is_leap_yr(y: u64) -> bool {
     (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400)
 }
 
-fn tool_consolidate(config: &Config, _args: &Value) -> Result<String, String> {
+fn tool_consolidate(config: &Config, args: &Value) -> Result<String, String> {
+    gate_mcp_action(
+        config,
+        "memory_consolidate",
+        "session",
+        "mcp",
+        "consolidate",
+        args,
+    )?;
     let file_path = Path::new(&config.paths.layers_dir).join("session.txt");
     let content = if file_path.exists() {
         std::fs::read_to_string(&file_path).unwrap_or_default()
@@ -1838,7 +1859,8 @@ fn tool_consolidate(config: &Config, _args: &Value) -> Result<String, String> {
     Ok(output)
 }
 
-fn tool_dream(config: &Config, _args: &Value) -> Result<String, String> {
+fn tool_dream(config: &Config, args: &Value) -> Result<String, String> {
+    gate_mcp_action(config, "memory_dream", "dream", "mcp", "dream", args)?;
     let output_dir = Path::new(&config.paths.output_dir);
     let reader = MicroscopeReader::open(config)?;
     let block_count = reader.block_count;
@@ -3424,7 +3446,8 @@ fn tool_doctor(config: &Config, args: &Value) -> Result<String, String> {
 
 // ─── Rebuild Tool ───────────────────────────────────
 
-fn tool_rebuild(config: &Config, _args: &Value) -> Result<String, String> {
+fn tool_rebuild(config: &Config, args: &Value) -> Result<String, String> {
+    gate_mcp_action(config, "memory_rebuild", "index", "mcp", "rebuild", args)?;
     let outcome = crate::build::rebuild_pending(config, true, true)
         .map_err(|e| format!("Rebuild failed: {}", e))?;
     let reader = MicroscopeReader::open(config)?;

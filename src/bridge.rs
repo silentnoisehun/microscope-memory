@@ -1657,6 +1657,34 @@ async fn session_log(
 async fn consolidate_sessions(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let event =
+        crate::enforcement::daily_event("consolidate", "session", "bridge", "consolidate_sessions");
+    match crate::enforcement::decide_daily_action(
+        std::path::Path::new(&state.config.paths.output_dir),
+        &event,
+        None,
+    ) {
+        Ok(crate::enforcement::Decision::Allowed { .. })
+        | Ok(crate::enforcement::Decision::Overridden { .. }) => {}
+        Ok(crate::enforcement::Decision::Blocked { reason, .. }) => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                format!("blocked by enforcement: {reason}"),
+            ));
+        }
+        Ok(crate::enforcement::Decision::AttributionError { reason }) => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                format!("enforcement attribution error: {reason}"),
+            ));
+        }
+        Err(e) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("enforcement gate unavailable (fail-closed): {e}"),
+            ));
+        }
+    }
     let file_path = std::path::Path::new(&state.config.paths.layers_dir).join("session.txt");
     let content = if file_path.exists() {
         std::fs::read_to_string(&file_path).unwrap_or_default()
@@ -1743,6 +1771,29 @@ async fn dream_consolidation(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let output_dir = std::path::Path::new(&state.config.paths.output_dir);
+    let event = crate::enforcement::daily_event("dream", "dream", "bridge", "dream_consolidation");
+    match crate::enforcement::decide_daily_action(output_dir, &event, None) {
+        Ok(crate::enforcement::Decision::Allowed { .. })
+        | Ok(crate::enforcement::Decision::Overridden { .. }) => {}
+        Ok(crate::enforcement::Decision::Blocked { reason, .. }) => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                format!("blocked by enforcement: {reason}"),
+            ));
+        }
+        Ok(crate::enforcement::Decision::AttributionError { reason }) => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                format!("enforcement attribution error: {reason}"),
+            ));
+        }
+        Err(e) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("enforcement gate unavailable (fail-closed): {e}"),
+            ));
+        }
+    }
     let reader = MicroscopeReader::open(&state.config)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let block_count = reader.block_count;

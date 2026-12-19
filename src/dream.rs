@@ -423,6 +423,29 @@ pub fn dream_consolidate_for_project(
         .save(output_dir)
         .map_err(|e| format!("save resonance: {}", e))?;
 
+    // Step 9: Advance the live WaveField and route the cycle through
+    // AwareGraph (HehConsensus + PsiRouter). Best-effort: field/router
+    // persistence must not abort an already-saved dream consolidation.
+    {
+        let mut field = crate::wavefield::WaveField::load_or_init(output_dir);
+        let system_health = field.system_health;
+        let frozen = field.frozen;
+        let _routing = crate::aware_graph::route_consolidation_cycle(
+            &mut field,
+            crate::aware_graph::ConsolidationSignals {
+                replayed_fingerprints: replayed_count,
+                strengthened_pairs: strengthened,
+                consolidated_patterns,
+                emerged_archetypes,
+                system_health,
+                frozen,
+            },
+        );
+        if let Err(e) = field.save(output_dir) {
+            eprintln!("dream: save wavefield failed: {e}");
+        }
+    }
+
     let duration_ms = (now_ms() - t0) as u32;
 
     Ok(DreamCycle {

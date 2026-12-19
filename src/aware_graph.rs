@@ -393,6 +393,82 @@ impl PsiRouter {
     }
 }
 
+/// Real consolidation cycle metrics fed into [`HehConsensus`] and
+/// [`PsiRouter`] so `aware_graph` operates on live runtime state instead
+/// of remaining a standalone skeleton.
+#[derive(Clone, Copy, Debug)]
+pub struct ConsolidationSignals {
+    pub replayed_fingerprints: u32,
+    pub strengthened_pairs: u32,
+    pub consolidated_patterns: u32,
+    pub emerged_archetypes: u32,
+    pub system_health: f32,
+    pub frozen: bool,
+}
+
+/// Result of routing a consolidation cycle through [`HehConsensus`] and
+/// [`PsiRouter`] against the live [`WaveField`].
+#[derive(Clone, Copy, Debug)]
+pub struct ConsolidationRouting {
+    pub consensus_reached: bool,
+    pub consensus_ratio: f32,
+    pub next_module: Option<ModuleId>,
+    pub field_ticks: u64,
+}
+
+/// Evaluate weighted 6-horizon consensus on a completed consolidation
+/// cycle, advance the live [`WaveField`] by one tick, and pick the next
+/// resonant module via [`PsiRouter`]. No threads are spawned and recall
+/// ranking is untouched.
+pub fn route_consolidation_cycle(
+    field: &mut WaveField,
+    signals: ConsolidationSignals,
+) -> ConsolidationRouting {
+    field.tick(1.0);
+
+    let mut consensus = HehConsensus::new();
+    for (horizon, agrees) in [
+        signals.replayed_fingerprints > 0,
+        signals.strengthened_pairs > 0,
+        signals.consolidated_patterns > 0,
+        signals.emerged_archetypes > 0,
+        signals.system_health >= 0.5,
+        !signals.frozen,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        consensus.record_vote(HorizonVote {
+            horizon: horizon as u8,
+            agrees,
+        });
+    }
+
+    let mut router = PsiRouter::new();
+    router.register(MODULE_DREAM, crate::wavefield::EMOTION_FREQ_HZ, 0.0);
+    router.register(MODULE_RECALL, crate::wavefield::LOGIC_FREQ_HZ, 0.0);
+    router.register(MODULE_STORE, crate::wavefield::SECURITY_FREQ_HZ, 0.0);
+
+    let probe = Signal {
+        frequency_hz: if signals.frozen {
+            crate::wavefield::SECURITY_FREQ_HZ
+        } else if signals.emerged_archetypes > 0 || signals.consolidated_patterns > 0 {
+            crate::wavefield::EMOTION_FREQ_HZ
+        } else {
+            crate::wavefield::LOGIC_FREQ_HZ
+        },
+        phase: 0.0,
+        amplitude: signals.system_health.clamp(0.1, 1.0),
+    };
+
+    ConsolidationRouting {
+        consensus_reached: consensus.consensus(),
+        consensus_ratio: consensus.weighted_agree_share(),
+        next_module: router.route(&probe),
+        field_ticks: field.tick_count,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,5 +659,39 @@ mod tests {
         );
         assert_eq!(router.route(&Signal::new(80.0, 0.0, 0.0)), None);
         assert_eq!(PsiRouter::new().route(&Signal::new(80.0, 0.0, 1.0)), None);
+    }
+
+    #[test]
+    fn route_consolidation_cycle_ticks_field_and_reaches_consensus() {
+        let mut field = WaveField::new();
+        let out = route_consolidation_cycle(
+            &mut field,
+            ConsolidationSignals {
+                replayed_fingerprints: 5,
+                strengthened_pairs: 2,
+                consolidated_patterns: 1,
+                emerged_archetypes: 1,
+                system_health: 0.9,
+                frozen: false,
+            },
+        );
+        assert!(out.consensus_reached);
+        assert_eq!(out.field_ticks, 1);
+        assert_eq!(out.next_module, Some(MODULE_DREAM));
+
+        let quiet = route_consolidation_cycle(
+            &mut field,
+            ConsolidationSignals {
+                replayed_fingerprints: 0,
+                strengthened_pairs: 0,
+                consolidated_patterns: 0,
+                emerged_archetypes: 0,
+                system_health: 0.9,
+                frozen: true,
+            },
+        );
+        assert!(!quiet.consensus_reached);
+        assert_eq!(quiet.field_ticks, 2);
+        assert_eq!(quiet.next_module, Some(MODULE_STORE));
     }
 }

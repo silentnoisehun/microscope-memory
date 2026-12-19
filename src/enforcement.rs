@@ -716,13 +716,39 @@ pub fn decide_daily_action(
     let decision = engine.decide(event, justification);
     save_audit(output_dir, engine.audit())?;
     // Ha van aláírókulcs, a lánc újraaláírása, hogy a `genome verify`
-    // a napi úton is zöld maradjon — a lánc minden döntésnél nő, és
-    // aláírás nélkül a verify a következő hívásnál már számeltérést
-    // jelentene. Az aláírás hibája soha nem rontja el a döntést: a
-    // gate fail-closed, az aláírás best-effort (kulcs nélkül semmi
-    // nem történik, új kulcs soha nem generálódik magától).
-    let _ = crate::genome_sign::maybe_resign_audit(output_dir, engine.audit());
+    // a napi úton is zöld maradjon. Alapértelmezésben az aláírás
+    // best-effort (kulcs nélkül semmi nem történik, új kulcs soha nem
+    // generálódik magától). Ha a `MICROSCOPE_REQUIRE_SIGNED_AUDIT=1`
+    // be van állítva, az aláíratlan vagy hibás lánc fail-closed hiba.
+    let sign_result = crate::genome_sign::maybe_resign_audit(output_dir, engine.audit());
+    enforce_signed_audit_policy(sign_result, require_signed_audit_from_env())?;
     Ok(decision)
+}
+
+fn require_signed_audit_from_env() -> bool {
+    matches!(
+        std::env::var("MICROSCOPE_REQUIRE_SIGNED_AUDIT").as_deref(),
+        Ok("1" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
+fn enforce_signed_audit_policy(
+    sign_result: Result<bool, String>,
+    require_signed: bool,
+) -> Result<(), String> {
+    if !require_signed {
+        return Ok(());
+    }
+    match sign_result {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(
+            "signed audit required (MICROSCOPE_REQUIRE_SIGNED_AUDIT=1) but no signing key is configured"
+                .to_string(),
+        ),
+        Err(e) => Err(format!(
+            "signed audit required (MICROSCOPE_REQUIRE_SIGNED_AUDIT=1) and signing failed: {e}"
+        )),
+    }
 }
 
 /// Rewrite the audit chain to a binary file (magic EAU1).
@@ -1013,5 +1039,14 @@ mod tests {
         save_engine(dir4.path(), &ok).unwrap();
         save_audit(dir4.path(), ok.audit()).unwrap();
         assert!(load_engine_strict(dir4.path()).is_ok());
+    }
+
+    #[test]
+    fn signed_audit_policy_is_opt_in_fail_closed() {
+        assert!(enforce_signed_audit_policy(Ok(false), false).is_ok());
+        assert!(enforce_signed_audit_policy(Err("boom".into()), false).is_ok());
+        assert!(enforce_signed_audit_policy(Ok(true), true).is_ok());
+        assert!(enforce_signed_audit_policy(Ok(false), true).is_err());
+        assert!(enforce_signed_audit_policy(Err("boom".into()), true).is_err());
     }
 }

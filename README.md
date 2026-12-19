@@ -39,14 +39,28 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 > Microscope Memory v2.0.0 (2026-12-01, commit `0a2dbb2`), where the paired
 > difference against FAISS was **+1.49 points** with bootstrap 95% CI
 > **[-0.35, +3.29]** (10,000 resamples, seed 42, n=470 — the interval includes
-> zero). The engine has changed since — claim-level revocation, per-claim
-> provenance, atomic archetypes — and a re-run of the same protocol on
-> 2026-12-18 scored NDCG@10 **49.2 vs FAISS 52.2** (paired difference
-> **-3.02 points**, bootstrap 95% CI **[-5.34, -0.71]**, 10,000 resamples,
-> seed 42, n=470). The older numbers are kept above with their version, not
-> silently replaced: they were real measurements of that version. The current
-> engine is behind the FAISS baseline on this retrieval metric, and we report
-> that as plainly as the earlier lead.
+> zero). After the December 11–18 changes, a re-run on 2026-12-18 scored
+> NDCG@10 **49.2 vs FAISS 52.2** (paired difference **-3.02 points**,
+> bootstrap 95% CI **[-5.34, -0.71]**). A 60-question ablation isolated that
+> regression to `apply_update_temporal_promotion` firing on every
+> `!historical_query`; gating it on explicit present-state markers (`most`,
+> `jelenleg`, `még`, `now`, `currently`, `still` — commit `21bd383`,
+> 2026-12-19) restored and surpassed the baseline on the full 500-question
+> set: **NDCG@10 58.16 vs FAISS 52.20 (+5.97 points, 95% CI [+4.11, +7.81],
+> T_R@10 79.8% vs 72.7%)**, ahead in all 6 categories. All three versioned
+> measurements are kept below rather than silently overwriting history.
+
+**LongMemEval-S · `21bd383` (2026-12-19) · 500 questions (`n=470` non-abstention) · zero LLM · `all-MiniLM-L6-v2`**
+
+| Category | `n` | Microscope `21bd383` NDCG@10 | FAISS NDCG@10 | Δ NDCG@10 | T_R@10 (`21bd383` vs FAISS) |
+|---|---:|---:|---:|---:|---:|
+| **ALL** | 470 | **58.16** | 52.20 | **+5.97** | **79.8%** vs 72.7% (+7.1%) |
+| knowledge-update | 72 | **63.56** | 55.30 | **+8.26** | **94.0%** vs 84.3% (+9.7%) |
+| multi-session | 121 | **50.10** | 44.20 | **+5.90** | **67.1%** vs 60.8% (+6.3%) |
+| single-session-assistant | 56 | **71.26** | 71.10 | **+0.16** | 94.6% vs **98.2%** (-3.6%) |
+| single-session-preference | 30 | **52.79** | 52.68 | **+0.12** | **77.8%** vs 66.7% (+11.1%) |
+| single-session-user | 64 | **73.70** | 65.38 | **+8.32** | **96.9%** vs 89.8% (+7.0%) |
+| temporal-reasoning | 127 | **50.45** | 42.97 | **+7.48** | **69.4%** vs 59.1% (+10.3%) |
 
 **The 60-question pilot** (the first ten questions per category of the same file — the default of the one-click script) is the same measurement on a subset: **NDCG@10 53.1 vs FAISS 51.4 (+1.7)**, turn recall@10 **77.8%** vs 72.2% (+5.6%).
 

@@ -36,6 +36,8 @@ pub mod bridge;
 pub mod mcp;
 #[cfg(all(not(target_arch = "wasm32"), feature = "mcp_http"))]
 pub mod mcp_http;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mcp_schema;
 pub mod merkle;
 pub mod mirror;
 #[cfg(not(target_arch = "wasm32"))]

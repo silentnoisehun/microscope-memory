@@ -32,6 +32,9 @@ const MAX_ARCHETYPES: usize = 100;
 const CLUSTER_RADIUS: f32 = 0.15;
 /// Archetype strength decay per cycle.
 const ARCHETYPE_DECAY: f32 = 0.98;
+/// Soft upper bound on archetype strength so repeated reinforcement
+/// cannot grow without bound and drown newer regions.
+const MAX_ARCHETYPE_STRENGTH: f32 = 100.0;
 /// Consolidation gate (2026-12-18): a member block must have been
 /// activated at least this many times before it may seed an archetype
 /// during consolidation. One activation is an incident, not a pattern;
@@ -319,10 +322,9 @@ impl ArchetypeState {
                 // Reinforce existing archetype instead
                 if let Some(a) = self.archetypes.iter_mut().min_by(|a, b| {
                     spatial_dist(a.centroid, (cx, cy, cz))
-                        .partial_cmp(&spatial_dist(b.centroid, (cx, cy, cz)))
-                        .unwrap()
+                        .total_cmp(&spatial_dist(b.centroid, (cx, cy, cz)))
                 }) {
-                    a.strength += seed_energy * 0.1;
+                    a.strength = (a.strength + seed_energy * 0.1).min(MAX_ARCHETYPE_STRENGTH);
                     a.reinforcement_count += 1;
                     a.last_reinforced_ms = now_ms;
                 }
@@ -538,6 +540,15 @@ fn hebbian_seed_cells(
         let (Some(&(ax, ay, az)), Some(&(bx, by, bz))) = (headers.get(a), headers.get(b)) else {
             continue;
         };
+        if !(ax.is_finite()
+            && ay.is_finite()
+            && az.is_finite()
+            && bx.is_finite()
+            && by.is_finite()
+            && bz.is_finite())
+        {
+            continue;
+        }
         let activated_enough = |idx: usize| {
             hebb.activations
                 .get(idx)

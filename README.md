@@ -85,7 +85,7 @@ Known weaknesses from the same probe, kept visible: displayed distances were mat
 
 ### Tests
 
-`cargo test --lib`: **667 passed, 0 failed, 1 ignored** on the 2026-12-18 Windows gatekeeper run (**672 passed** on Linux), plus **35 integration tests** passed. Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes.
+`cargo test --lib`: **669 passed, 0 failed, 1 ignored** on the 2026-12-19 Windows gatekeeper run, plus **35 integration tests** passed. Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes.
 
 ### December 18, 2026 — Claim-level revocation, per-claim provenance, atomic archetypes
 
@@ -97,9 +97,9 @@ Memories in Microscope are atomic units — one atom, one claim. The December 18
 
 - **Archetypes and thought-graph crystals as atomic derivatives** (`src/archetype.rs`, `src/thought_graph.rs`): at birth, an archetype's member blocks resolve to member atoms (created if missing) and the archetype itself enters the ledger as a derived atom with `DerivedFrom` links to its members. A thought-graph crystal does the same from the real hit texts when it first receives hits, wired into the MCP and CLI recall paths; later supporters join as additional links. The same propagation rule applies to both: revoke every supporter and the archetype/crystal becomes inactive and drops out on load; one live supporter keeps it. The old binary formats (ARC1, PTN1) still load.
 
-- **Archetype detection wired into dream consolidation** (`src/dream.rs`): detection now runs as a step of `dream_consolidate` — the path the nightly dream cycle, MCP `memory_dream`, the bridge and inner life all call — never during recall. Three gates together: resonance-field energy at least 2.0, at least 3 member blocks, and every member activated at least twice (`CONSOLIDATION_MIN_ACTIVATIONS = 2`). One activation is an incident, not a pattern, so no archetype is born from a single similarity. The manual `emerge` path stays looser (1 activation) because a human starts it deliberately. Detection is idempotent: an already-covered region is strengthened, not re-born, so repeated cycles do not duplicate archetypes. The number of archetypes born is reported in the cycle result (CLI, MCP and bridge output).
+- **Archetype detection wired into dream consolidation** (`src/dream.rs`, `src/archetype.rs`): detection now runs as a step of `dream_consolidate` — the path the nightly dream cycle, MCP `memory_dream`, the bridge and inner life all call — never during recall. Three gates together: seed energy at least 2.0 (the stronger of the resonance field and this instance's own repeated Hebbian co-activations, so a lone instance can still crystallise patterns), at least 3 member blocks, and every member activated at least twice (`CONSOLIDATION_MIN_ACTIVATIONS = 2`). One activation is an incident, not a pattern, so no archetype is born from a single similarity. The manual `emerge` path stays looser (1 activation) because a human starts it deliberately. Detection is idempotent: an already-covered region is strengthened, not re-born, so repeated cycles do not duplicate archetypes. The number of archetypes born is reported in the cycle result (CLI, MCP and bridge output).
 
-- **Tests**: `cargo test --lib` — **667 passed, 0 failed, 1 ignored** (2026-12-18 Windows gatekeeper run; **672 passed** on Linux), plus **35 passed** in `cargo test --test integration`, including new tests for both revocation error directions (over-retention and over-redaction), consolidation supporter recording, archetype/crystal propagation, and the detection threshold (below threshold no archetype is born; above it one is born with provenance, stays one after repeated cycles, and disappears when all supporters are revoked). Recall top-8 on five fixed questions was unchanged before/after each step.
+- **Tests**: `cargo test --lib` — **669 passed, 0 failed, 1 ignored** (2026-12-19 Windows gatekeeper run), plus **35 passed** in `cargo test --test integration`, including new tests for both revocation error directions (over-retention and over-redaction), consolidation supporter recording, archetype/crystal propagation, and the detection threshold (below threshold no archetype is born; above it one is born with provenance, stays one after repeated cycles, and disappears when all supporters are revoked). Recall top-8 on five fixed questions was unchanged before/after each step.
 
 - **LongMemEval-S**: the published table above (NDCG@10 53.68 vs FAISS 52.20, n=470 non-abstention, same `all-MiniLM-L6-v2` embeddings, zero LLM calls) remains a point estimate from a single run. A paired bootstrap confidence interval over the 470 questions is being measured now (per-question NDCG@10 scoring added to `scripts/eval_longmemeval/score.py`); no interval is claimed until that measurement finishes, and it will be reported either way, including if it contains zero.
 
@@ -128,7 +128,7 @@ Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rus
 | Depths / Layers | 9 (D0–D8) / 12 |
 | Binary size | about 16 MB (local Linux release build, 2026-12-12; platform builds in Releases) |
 | WASM bundle | 151.6 KB |
-| Tests | 667 library tests on Windows / 672 on Linux + 35 integration tests (2026-12-18; plus hook suites) |
+| Tests | 669 library tests + 35 integration tests (2026-12-19; plus 16 other CI test binaries) |
 
 ### Block Distribution (demo corpus)
 
@@ -510,7 +510,7 @@ const results = mem.recall("quantum computing", 5);
 
 ### Unit Tests
 ```bash
-cargo test            # Library tests (667 on Windows / 672 on Linux, 2026-12-18) + integration (35) & hook suites
+cargo test            # Library tests (669 lib, 2026-12-19) + integration (35) & 16 other CI suites
 cargo test --lib      # Library tests only
 cargo test --test integration
 ```

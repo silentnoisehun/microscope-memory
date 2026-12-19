@@ -19,7 +19,10 @@ use crate::resonance::ResonanceState;
 
 // ─── Constants ──────────────────────────────────────
 
-/// Minimum resonance field energy to seed an archetype.
+/// Minimum seed energy to seed an archetype. The seed comes from
+/// whichever evidence is stronger in a cell: the resonance field
+/// (pulses received from other instances) or this instance's own
+/// repeated Hebbian co-activations (see `hebbian_seed_cells`).
 const SEED_THRESHOLD: f32 = 2.0;
 /// Minimum number of member blocks for a valid archetype.
 const MIN_MEMBERS: usize = 3;
@@ -140,8 +143,12 @@ impl ArchetypeState {
     /// repeated patterns — every member block must clear
     /// `CONSOLIDATION_MIN_ACTIVATIONS`, on top of the detector's own
     /// seed-energy (`SEED_THRESHOLD`) and member-count (`MIN_MEMBERS`)
-    /// gates. Idempotent: a region already covered by an archetype is
-    /// reinforced, not reborn, so repeated cycles do not duplicate.
+    /// gates. The seed energy is the stronger of the resonance field
+    /// and this instance's own repeated co-activations, so a lone
+    /// instance (whose field stays empty: only received pulses fill
+    /// it) can still crystallise its own patterns. Idempotent: a
+    /// region already covered by an archetype is reinforced, not
+    /// reborn, so repeated cycles do not duplicate.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn detect_in_consolidation(
         &mut self,
@@ -269,15 +276,35 @@ impl ArchetypeState {
         let now_ms = hebbian::now_epoch_ms_pub();
         let mut new_count = 0;
 
-        // Find hot spots in the resonance field above threshold
-        let hot_cells: Vec<((i16, i16, i16), f32)> = resonance
-            .field
-            .iter()
-            .filter(|(_, &v)| v >= SEED_THRESHOLD)
-            .map(|(&k, &v)| (k, v))
+        // Seed cells: hot spots from either evidence source. The
+        // resonance field only accumulates pulses *received* from
+        // other instances, so on a lone instance it stays empty
+        // forever and detection could never fire (found live
+        // 2026-12-19: field 0 cells, 0 archetypes, despite thousands
+        // of own activations). Own repeated co-activations are the
+        // local evidence for the same claim — "these blocks keep
+        // firing together here" — so they seed cells too. Per cell
+        // the stronger source wins rather than summing: the two
+        // sources witness the same pattern and must not double-count
+        // it past the threshold.
+        let mut seed_cells: HashMap<(i16, i16, i16), f32> =
+            resonance.field.iter().map(|(&k, &v)| (k, v)).collect();
+        for (cell, energy) in hebbian_seed_cells(hebb, headers, min_activations) {
+            let entry = seed_cells.entry(cell).or_insert(0.0);
+            if energy > *entry {
+                *entry = energy;
+            }
+        }
+        let mut hot_cells: Vec<((i16, i16, i16), f32)> = seed_cells
+            .into_iter()
+            .filter(|(_, v)| *v >= SEED_THRESHOLD)
             .collect();
+        // Strongest seed first, deterministically: a weak neighbour
+        // cell must not birth an archetype that then merely
+        // "covers" the real hot spot next to it.
+        hot_cells.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        for ((qx, qy, qz), field_energy) in hot_cells {
+        for ((qx, qy, qz), seed_energy) in hot_cells {
             // Convert quantized coords back to float
             let cx = qx as f32 / 20.0;
             let cy = qy as f32 / 20.0;
@@ -295,7 +322,7 @@ impl ArchetypeState {
                         .partial_cmp(&spatial_dist(b.centroid, (cx, cy, cz)))
                         .unwrap()
                 }) {
-                    a.strength += field_energy * 0.1;
+                    a.strength += seed_energy * 0.1;
                     a.reinforcement_count += 1;
                     a.last_reinforced_ms = now_ms;
                 }
@@ -341,7 +368,7 @@ impl ArchetypeState {
                 members,
                 member_atoms: Vec::new(),
                 derived_atom: None,
-                strength: field_energy,
+                strength: seed_energy,
                 reinforcement_count: 1,
                 emerged_ms: now_ms,
                 last_reinforced_ms: now_ms,
@@ -478,6 +505,59 @@ pub struct ArchetypeStats {
 }
 
 // ─── Helpers ────────────────────────────────────────
+
+/// Seed energy per spatial cell from this instance's own repeated
+/// Hebbian co-activations — the local counterpart of the resonance
+/// field, which only received (federated) pulses fill.
+///
+/// A pair contributes only when it is a repeated pattern by the
+/// caller's own gate: both blocks activated at least
+/// `min_activations` times, the pair itself co-activated at least
+/// `min_activations` times, and the two blocks lie within
+/// `CLUSTER_RADIUS` of each other (a pair that fires together from
+/// opposite ends of the space is a link, not a region). The
+/// contribution lands in the pair midpoint's cell, on the same
+/// 0.05 grid as the resonance field, and grows as `ln(1 + count)`:
+/// repetition matters, but a runaway count (inner-life loops can
+/// co-activate a pair six figures of times) must not drown every
+/// other pattern or inflate archetype strength without bound.
+/// Three blocks pairwise co-activated twice seed `3·ln 3 ≈ 3.30`,
+/// above `SEED_THRESHOLD`; a single pair co-activated twice seeds
+/// `ln 3 ≈ 1.10`, below it — one repeated pair is not yet a region.
+fn hebbian_seed_cells(
+    hebb: &hebbian::HebbianState,
+    headers: &[(f32, f32, f32)],
+    min_activations: u32,
+) -> HashMap<(i16, i16, i16), f32> {
+    let mut cells: HashMap<(i16, i16, i16), f32> = HashMap::new();
+    for pair in hebb.coactivations.values() {
+        if pair.block_a == pair.block_b || pair.count < min_activations {
+            continue;
+        }
+        let (a, b) = (pair.block_a as usize, pair.block_b as usize);
+        let (Some(&(ax, ay, az)), Some(&(bx, by, bz))) = (headers.get(a), headers.get(b)) else {
+            continue;
+        };
+        let activated_enough = |idx: usize| {
+            hebb.activations
+                .get(idx)
+                .is_some_and(|rec| rec.activation_count >= min_activations)
+        };
+        if !activated_enough(a) || !activated_enough(b) {
+            continue;
+        }
+        if spatial_dist((ax, ay, az), (bx, by, bz)) >= CLUSTER_RADIUS {
+            continue;
+        }
+        let cell = (
+            crate::resonance::quantize((ax + bx) / 2.0),
+            crate::resonance::quantize((ay + by) / 2.0),
+            crate::resonance::quantize((az + bz) / 2.0),
+        );
+        *cells.entry(cell).or_insert(0.0) += (1.0 + pair.count as f32).ln();
+    }
+    cells
+}
 
 fn spatial_dist(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
     let dx = a.0 - b.0;
@@ -1051,5 +1131,146 @@ mod tests {
             crate::memory_atom::record_revocation(dir, &project.0, *id, "test", "wrong").unwrap();
         }
         assert_eq!(ArchetypeState::load_or_init(dir).archetypes.len(), 0);
+    }
+
+    /// Empty resonance field (a lone instance: no federated pulses
+    /// ever received), three nearby blocks, pairwise co-activations.
+    fn own_coactivation_fixture(activation_count: u32, pair_count: u32) -> ConsolidationFixture {
+        let resonance = ResonanceState {
+            instance_id: 1,
+            outgoing: Vec::new(),
+            incoming: Vec::new(),
+            field: HashMap::new(),
+        };
+        let mut hebb = hebbian::HebbianState {
+            activations: vec![hebbian::ActivationRecord::default(); 3],
+            coactivations: HashMap::new(),
+            fingerprints: Vec::new(),
+        };
+        for a in &mut hebb.activations {
+            a.activation_count = activation_count;
+        }
+        for (a, b) in [(0u32, 1u32), (0, 2), (1, 2)] {
+            hebb.coactivations.insert(
+                (a, b),
+                hebbian::CoactivationPair {
+                    block_a: a,
+                    block_b: b,
+                    count: pair_count,
+                    last_ts_ms: 0,
+                },
+            );
+        }
+        let headers = vec![(0.01, 0.0, 0.0), (0.02, 0.0, 0.0), (0.03, 0.0, 0.0)];
+        let texts: Vec<&str> = vec![
+            "Own coactivation atom one.",
+            "Own coactivation atom two.",
+            "Own coactivation atom three.",
+        ];
+        (resonance, hebb, headers, texts)
+    }
+
+    #[test]
+    fn consolidation_births_from_own_coactivations_without_field() {
+        // Regression for the live 2026-12-19 finding: the resonance
+        // field was empty (only received pulses fill it), so no
+        // archetype could ever be born on a lone instance, however
+        // often its own blocks fired together.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let project = crate::types::ProjectId::GLOBAL;
+        let (resonance, hebb, headers, texts) =
+            own_coactivation_fixture(CONSOLIDATION_MIN_ACTIVATIONS, CONSOLIDATION_MIN_ACTIVATIONS);
+        assert!(resonance.field.is_empty());
+        let mut state = ArchetypeState {
+            archetypes: Vec::new(),
+            next_id: 1,
+        };
+
+        let emerged =
+            state.detect_in_consolidation(dir, &project.0, &resonance, &hebb, &headers, &texts);
+        assert_eq!(emerged, 1);
+        assert_eq!(state.archetypes[0].member_atoms.len(), 3);
+        assert!(state.archetypes[0].derived_atom.is_some());
+
+        // Repeated consolidation cycles reinforce, never duplicate.
+        for _ in 0..3 {
+            let again =
+                state.detect_in_consolidation(dir, &project.0, &resonance, &hebb, &headers, &texts);
+            assert_eq!(again, 0);
+            assert_eq!(state.archetypes.len(), 1);
+        }
+        state.save(dir).unwrap();
+
+        // Revoking every supporter still prunes it at load.
+        let supports = state.archetypes[0].member_atoms.clone();
+        for id in &supports {
+            crate::memory_atom::record_revocation(dir, &project.0, *id, "test", "wrong").unwrap();
+        }
+        assert_eq!(ArchetypeState::load_or_init(dir).archetypes.len(), 0);
+    }
+
+    #[test]
+    fn consolidation_seed_below_threshold_does_not_birth() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+
+        // Pairs co-activated only once: not a repeated pattern under
+        // the consolidation gate, however often each block fired alone.
+        let (resonance, hebb, headers, texts) =
+            own_coactivation_fixture(CONSOLIDATION_MIN_ACTIVATIONS, 1);
+        let mut state = ArchetypeState {
+            archetypes: Vec::new(),
+            next_id: 1,
+        };
+        let emerged = state.detect_in_consolidation(
+            tmp.path(),
+            &project.0,
+            &resonance,
+            &hebb,
+            &headers,
+            &texts,
+        );
+        assert_eq!(emerged, 0);
+        assert!(state.archetypes.is_empty());
+
+        // One repeated pair (seed ln 3 ≈ 1.10 < SEED_THRESHOLD) with a
+        // third qualifying block nearby: members suffice, seed does not.
+        let (resonance, mut hebb, headers, texts) =
+            own_coactivation_fixture(CONSOLIDATION_MIN_ACTIVATIONS, CONSOLIDATION_MIN_ACTIVATIONS);
+        hebb.coactivations.retain(|&pair, _| pair == (0, 1));
+        let mut state = ArchetypeState {
+            archetypes: Vec::new(),
+            next_id: 1,
+        };
+        let emerged = state.detect_in_consolidation(
+            tmp.path(),
+            &project.0,
+            &resonance,
+            &hebb,
+            &headers,
+            &texts,
+        );
+        assert_eq!(emerged, 0);
+        assert!(state.archetypes.is_empty());
+
+        // Blocks activated only once each: the member gate still
+        // blocks consolidation birth even with repeated pairs.
+        let (resonance, hebb, headers, texts) =
+            own_coactivation_fixture(1, CONSOLIDATION_MIN_ACTIVATIONS);
+        let mut state = ArchetypeState {
+            archetypes: Vec::new(),
+            next_id: 1,
+        };
+        let emerged = state.detect_in_consolidation(
+            tmp.path(),
+            &project.0,
+            &resonance,
+            &hebb,
+            &headers,
+            &texts,
+        );
+        assert_eq!(emerged, 0);
+        assert!(state.archetypes.is_empty());
     }
 }

@@ -344,8 +344,11 @@ pub fn dream_consolidate_for_project(
 
     // Step 5b: Archetype detection as part of consolidation
     // (2026-12-18). Runs here, not during recall: crystallisation is
-    // a slow process. Gates: resonance seed energy and member count
-    // from the detector, plus every member activated at least
+    // a slow process. Gates: seed energy (the stronger of the
+    // resonance field and own repeated Hebbian co-activations — the
+    // field alone stays empty on a lone instance, since only
+    // received pulses fill it) and member count from the detector,
+    // plus every member activated at least
     // CONSOLIDATION_MIN_ACTIVATIONS times, so one-off similarity
     // cannot birth an archetype. Provenance is recorded at birth
     // (DerivedFrom to member atoms), and a covered region is

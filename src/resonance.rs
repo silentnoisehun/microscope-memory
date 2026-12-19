@@ -354,7 +354,9 @@ pub struct ResonanceStats {
 // ─── Quantization ───────────────────────────────────
 
 /// Quantize a coordinate to grid resolution (0.05 steps → i16).
-fn quantize(v: f32) -> i16 {
+/// Shared with archetype detection, whose Hebbian seed cells must land
+/// on the same grid as the resonance field cells they merge with.
+pub(crate) fn quantize(v: f32) -> i16 {
     (v * 20.0).round() as i16
 }
 

@@ -64,6 +64,10 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 
 **The 60-question pilot** (the first ten questions per category of the same file — the default of the one-click script) is the same measurement on a subset: **NDCG@10 53.1 vs FAISS 51.4 (+1.7)**, turn recall@10 **77.8%** vs 72.2% (+5.6%).
 
+**End-to-end LLM QA check (`scripts/eval_longmemeval/eval_qa_llm.py`, `subq/subq-savant-latest`, `n=60` stratified non-abstention, `seed=42`, same reader + judge):**
+- **Tight context (`top_k=3`):** Microscope `21bd383` **45.00%** vs FAISS **35.00%** (**+10.00 pp**, 95% CI **[+3.33, +18.33]**; `knowledge-update` 30% vs 10%, `multi-session` 30% vs 20%, `single-session-assistant` 100% vs 80%, `single-session-user` 90% vs 80%, `temporal-reasoning` 20% vs 20%).
+- **Wide context (`top_k=10`):** **56.67% vs 56.67%** (`0.00 pp`, 95% CI `[-8.33, +8.33]`; `knowledge-update` 70% vs 60%): when 10 turns fit in context, the reader LLM absorbs lower-ranked FAISS hits, whereas under a `top_k=3` budget the ranking lead translates directly into QA accuracy. (`single-session-preference` scored 0% on both sides under the strict factual YES/NO judge because LongMemEval preference references are rubric descriptions.)
+
 
 ---
 

@@ -9,6 +9,7 @@ Reproducible, zero-cost, retrieval-only benchmark comparing `microscope-mem` aga
   - `v2.0.0` (2026-12-01, commit `0a2dbb2`): ALL NDCG@10 **53.68** vs FAISS **52.20** (+1.49, 95% CI [-0.35, +3.29], includes zero)
   - 2026-12-18 pre-fix re-run: **49.2 vs 52.2** (-3.02, 95% CI [-5.34, -0.71])
   - `21bd383` (2026-12-19, explicit present-state gate): **58.16 vs 52.20** (**+5.97**, 95% CI **[+4.11, +7.81]**, T_R@10 **79.8%** vs 72.7%, ahead in all 6 categories)
+  - End-to-end LLM QA check (`eval_qa_llm.py`, `subq/subq-savant-latest`, `n=60` stratified, `seed=42`): `top_k=3` **45.00% vs 35.00%** (**+10.00 pp**, 95% CI **[+3.33, +18.33]**); `top_k=10` **56.67% vs 56.67%** (`0.00 pp`, 95% CI `[-8.33, +8.33]`)
   - The 62.4 vs 56.9 figure sometimes quoted is the v1.4.9 seed=123 60-question pilot, not the full set.
 
 ---

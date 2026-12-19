@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Per-claim provenance (`DerivedFrom`) and explicit revocation (`Revokes`)** (`src/memory_atom.rs`): fixed-point revocation propagation with in-place `[visszavonva]` redaction across auto-context and recall, plus automatic supporter recording in CLI/MCP/bridge consolidation (`DRM2` `dream_log.bin`).
-- **Threshold-gated archetype crystallisation and atomic crystals** (`src/dream.rs`, `src/archetype.rs`, `src/thought_graph.rs`): co-activation seeding and idempotent `dream_consolidate_for_project` emergence (`CONSOLIDATION_MIN_ACTIVATIONS = 2`).
+- **Per-claim provenance (`DerivedFrom`) and explicit revocation (`Revokes`)** (`src/memory_atom.rs`): fixed-point revocation propagation with in-place `[visszavonva]` redaction across auto-context and recall, plus automatic supporter recording in CLI/MCP/bridge consolidation.
+- **Threshold-gated archetype crystallisation and atomic crystals** (`src/dream.rs`, `src/archetype.rs`, `src/thought_graph.rs`): co-activation seeding, idempotent `dream_consolidate_for_project` emergence (`CONSOLIDATION_MIN_ACTIVATIONS = 2`), and `emerged_archetypes` persisted in `DRM2` `dream_log.bin`.
 - **Boost-gating regression tests** (`tests/relevance_benchmark.rs`): CI guard on `apply_update_temporal_promotion` for general, explicit present-state, historical, and `when` queries.
 
 ### Changed
@@ -617,3 +617,7 @@ change stated honestly below.
 - Natural language recall with auto-zoom
 - 9 cognitive memory layers
 - GitHub Actions CI/CD pipeline
+
+[Unreleased]: https://github.com/silentnoisehun/microscope-memory/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/silentnoisehun/microscope-memory/compare/v2.0.0...v2.1.0
+[2.0.0]: https://github.com/silentnoisehun/microscope-memory/compare/v1.4.9...v2.0.0

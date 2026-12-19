@@ -6,10 +6,11 @@ Reproducible, zero-cost, retrieval-only benchmark comparing `microscope-mem` aga
 - Same `all-MiniLM-L6-v2` embeddings on both sides
 - Pre-registered protocol: [`docs/eval/PROTOCOL.md`](../../docs/eval/PROTOCOL.md)
 - Results: full 500-question run (v2.0.0 (2026-12-01, commit `0a2dbb2`)) ALL NDCG@10 **53.7** vs
-  FAISS **52.2** (+1.5), n=470 non-abstention; re-run 2026-12-18 on the
-  current engine: **49.2 vs 52.2** (paired difference -3.02, 95% CI
-  [-5.34, -0.71]). The 62.4 vs 56.9 figure sometimes quoted is the
-  v1.4.9 seed=123 60-question pilot, not the full set.
+  FAISS **52.2** (paired difference +1.49, 95% CI [-0.35, +3.29], includes
+  zero), n=470 non-abstention; re-run 2026-12-18 on the current engine:
+  **49.2 vs 52.2** (paired difference -3.02, 95% CI [-5.34, -0.71]). The
+  62.4 vs 56.9 figure sometimes quoted is the v1.4.9 seed=123 60-question
+  pilot, not the full set.
 
 ---
 

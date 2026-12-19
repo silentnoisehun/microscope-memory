@@ -36,14 +36,16 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 > Zero LLM calls. Same `all-MiniLM-L6-v2` embeddings on both sides. Bold marks the leader in each comparison. The numbers are generated from the same run that writes [`scripts/eval_longmemeval/published_results.json`](scripts/eval_longmemeval/published_results.json), so the table and the reproduction check cannot drift apart. One click to reproduce, with the dataset and the binary hash-verified and the result checked: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md) · [Reproducible harness](#one-click-reproduce)
 
 > **Version note (2026-12-19).** The table above was measured on
-> Microscope Memory v2.0.0 (2026-12-01, commit `0a2dbb2`). The engine has changed since — claim-level
-> revocation, per-claim provenance, atomic archetypes — and a re-run of
-> the same protocol on 2026-12-18 scored NDCG@10 **49.2 vs FAISS 52.2**
-> (paired difference **-3.02 points**, bootstrap 95% CI
-> **[-5.34, -0.71]**, 10,000 resamples, seed 42, n=470). The older
-> numbers are kept above with their version, not silently replaced:
-> they were real measurements of that version. The current engine is
-> behind the FAISS baseline on this retrieval metric, and we report
+> Microscope Memory v2.0.0 (2026-12-01, commit `0a2dbb2`), where the paired
+> difference against FAISS was **+1.49 points** with bootstrap 95% CI
+> **[-0.35, +3.29]** (10,000 resamples, seed 42, n=470 — the interval includes
+> zero). The engine has changed since — claim-level revocation, per-claim
+> provenance, atomic archetypes — and a re-run of the same protocol on
+> 2026-12-18 scored NDCG@10 **49.2 vs FAISS 52.2** (paired difference
+> **-3.02 points**, bootstrap 95% CI **[-5.34, -0.71]**, 10,000 resamples,
+> seed 42, n=470). The older numbers are kept above with their version, not
+> silently replaced: they were real measurements of that version. The current
+> engine is behind the FAISS baseline on this retrieval metric, and we report
 > that as plainly as the earlier lead.
 
 **The 60-question pilot** (the first ten questions per category of the same file — the default of the one-click script) is the same measurement on a subset: **NDCG@10 53.1 vs FAISS 51.4 (+1.7)**, turn recall@10 **77.8%** vs 72.2% (+5.6%).

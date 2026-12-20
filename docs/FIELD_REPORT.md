@@ -20,29 +20,29 @@ This report defines a **read-safe, reproducible self-audit protocol** (`scripts/
 python scripts/self_audit.py \
   --bin ./target/release/microscope-mem \
   --config ~/.local/share/microscope-memory/config.toml \
+  --lang both \
   --redact
 ```
 
+- Pass `--probes-file <path>` (JSON or `kind\tquery` TSV) to supply domain- or language-specific probes.
+- Pass `--json-out <path>` to emit machine-readable metrics for CI threshold assertions.
 - Add `--work-dir /path/with/free/space` for multi-hundred-MB indices.
 - Add `--skip-dream` for fast read-only diagnostics, or omit it to test one `dream` cycle on the temporary copy.
 - Use `--redact` when sharing reports publicly so raw memory text is omitted and only structural counts remain.
 
 ---
 
-## 2. Live Store Snapshot (2026-12-20, `--redact --skip-dream`)
+## 2. Live Store Snapshot (2026-12-20, EN+HU probes, `--redact --skip-dream`)
 
 Executed with `scripts/self_audit.py` on an isolated copy of a live 1.18M-block companion memory store (`config.toml` pointed at the temporary copy):
 
-- **`verify` (CRC16):** `exit=0` — `1,178,471` blocks verified, `15` skipped (no CRC).
+- **`verify` (CRC16):** `exit=0` — `1,178,471` blocks verified, `15` skipped (no CRC). Note: `src/verify_cmds.rs` skips blocks whose stored `crc16` header field is `0x0000` (structural/header sentinel blocks written without a payload CRC, not corrupt blocks; `verify-merkle` still covers all `1,178,486` blocks).
 - **`verify-merkle`:** `exit=0` — `1,178,486` blocks verified against the Merkle root.
 - **`auto-context --compact`:** `exit=0` — `6` core/timeline lines emitted.
-- **Fixed probe set (`top-k=8`, 5 probes = 40 hits):**
-  - `identity`: `8` hits (`identity: 2, session: 5, code: 1`, `reflections: 0/8`)
-  - `factual`: `8` hits (`identity: 2, session: 5, code: 1`, `reflections: 0/8`)
-  - `temporal`: `8` hits (`session: 6, code: 2`, `reflections: 0/8`)
-  - `rule`: `8` hits (`session: 6, identity: 1, code: 1`, `reflections: 0/8`)
-  - `fear_uncertainty`: `8` hits (`code: 4, session: 4`, `reflections: 0/8`)
-- **`patterns` self-loops (`A -> B -> A` / `A -> A`):** **`5` detected** (`96a2`, `6686`, `5e17`).
+- **Fixed probe set (`top-k=8`, 5 EN + 5 HU probes = 80 hits):**
+  - EN (`40` hits): `identity_en` (`identity: 2, session: 5, code: 1`), `factual_en` (`identity: 2, session: 5, code: 1`), `temporal_en` (`session: 6, code: 2`), `rule_en` (`session: 6, identity: 1, code: 1`), `fear_uncertainty_en` (`code: 4, session: 4`); `reflections: 0/40`.
+  - HU (`40` hits): `identity_hu` (`identity: 2, session: 4, code: 2`), `factual_hu` (`code: 2, session: 6`), `temporal_hu` (`session: 5, code: 2, identity: 1`), `rule_hu` (`session: 6, code: 2`), `fear_uncertainty_hu` (`session: 6, code: 2`); `reflections: 0/40`.
+- **`patterns` self-loops:** **`12`** direct (`A -> A`) and **`5`** 2-hop (`A -> B -> A`) loops detected.
 
 ---
 

@@ -272,9 +272,9 @@ impl ThoughtGraphState {
             centroid_hash,
         };
 
-        // Edge: connect to previous node in same session
+        // Edge: connect to previous node in same session (ignore self-loops A -> A)
         if let Some(prev) = self.nodes.last() {
-            if prev.session_id == self.current_session_id {
+            if prev.session_id == self.current_session_id && prev.query_hash != query_hash {
                 let key = (prev.query_hash, query_hash);
                 let edge = self.edges.entry(key).or_insert(ThoughtEdge {
                     from_hash: prev.query_hash,
@@ -323,6 +323,9 @@ impl ThoughtGraphState {
             p.strength *= PATTERN_DECAY;
         }
 
+        // Remove any legacy A -> A or A -> B -> A self-loop patterns.
+        self.patterns.retain(|p| !has_self_loop(&p.sequence));
+
         // Check n-grams of length 2..=5
         for window_size in 2..=5usize {
             if session_nodes.len() < window_size {
@@ -334,6 +337,10 @@ impl ThoughtGraphState {
                 .iter()
                 .map(|n| n.query_hash)
                 .collect();
+
+            if has_self_loop(&seq) {
+                continue;
+            }
 
             // Check if edges support this sequence (all transitions seen >= 2 times)
             let edges_ok = seq
@@ -1034,6 +1041,10 @@ fn load_patterns(path: &Path) -> Vec<ThoughtPattern> {
 
 // ─── Tests ──────────────────────────────────────────
 
+fn has_self_loop(seq: &[u64]) -> bool {
+    seq.windows(2).any(|w| w[0] == w[1]) || seq.windows(3).any(|w| w[0] == w[2])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1300,5 +1311,28 @@ mod tests {
         crate::memory_atom::record_revocation(dir, &project.0, supports[1], "test", "wrong")
             .unwrap();
         assert_eq!(ThoughtGraphState::load_or_init(dir).patterns.len(), 0);
+    }
+
+    #[test]
+    fn self_loops_and_aba_cycles_are_rejected() {
+        let mut tg = ThoughtGraphState {
+            nodes: Vec::new(),
+            edges: HashMap::new(),
+            patterns: Vec::new(),
+            current_session_id: 1,
+            last_node_ts: 0,
+            next_pattern_id: 1,
+        };
+        for h in [
+            0x96a2u64, 0x96a2, 0x96a2, 0xb4ef, 0xbb02, 0xb4ef, 0xbb02, 0xb4ef,
+        ] {
+            tg.record_recall(h, &[(1, 0.9)], 1);
+            tg.detect_patterns();
+        }
+        assert!(
+            tg.patterns.iter().all(|p| !has_self_loop(&p.sequence)),
+            "patterns must not contain A->A or A->B->A cycles: {:?}",
+            tg.patterns.iter().map(|p| &p.sequence).collect::<Vec<_>>()
+        );
     }
 }

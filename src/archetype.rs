@@ -577,34 +577,83 @@ fn spatial_dist(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// Generate a label from the most common meaningful words in member blocks.
+/// Generate a label from the most discriminative meaningful words in member
+/// blocks (corpus-relative smoothed log-odds with multilingual stopword filtering).
 fn generate_label(members: &[u32], block_texts: &[&str]) -> String {
-    let mut word_counts: HashMap<&str, usize> = HashMap::new();
-    let stopwords = [
-        "a", "the", "is", "of", "and", "to", "in", "it", "on", "for", "that", "this", "with",
-        "was", "are", "be", "has", "had", "not", "but", "from", "or", "an", "at", "by",
+    const STOPWORDS: &[&str] = &[
+        // English
+        "a", "the", "is", "of", "and", "to", "in", "it", "on", "for", "that", "this", "with", "was",
+        "are", "be", "has", "had", "not", "but", "from", "or", "an", "at", "by", "as", "we", "you",
+        "they", "have", "can", "will", "about", "what", "when", "which", // Hungarian
+        "nem", "és", "hogy", "egy", "van", "volt", "lesz", "már", "még", "csak", "vagy", "mint",
+        "ezt", "azt", "ami", "aki", "igen", "kell", "lehet", "szóval", "akkor", "mert", "hanem",
+        "pedig", "viszont", "azért", "ezért", "nagyon", "mindig", "soha", "meg", "fel", "be", "ki",
+        "el", "rá", "át", "ide", "oda", "itt", "ott", "majd", "igen", "nincs", "sem", "se", "ha",
+        "de", "is", "az", "ez", "a",
     ];
 
+    let mut cluster_counts: HashMap<String, usize> = HashMap::new();
+    let mut display_forms: HashMap<String, String> = HashMap::new();
+    let mut cluster_total = 0usize;
+    let mut corpus_counts: HashMap<String, usize> = HashMap::new();
+    let mut corpus_total = 0usize;
+
+    let mut member_set = vec![false; block_texts.len()];
     for &idx in members {
         let i = idx as usize;
-        if i < block_texts.len() {
-            for word in block_texts[i].split_whitespace() {
-                let w = word.trim_matches(|c: char| !c.is_alphanumeric());
-                if w.len() > 2 && !stopwords.contains(&w.to_lowercase().as_str()) {
-                    *word_counts.entry(w).or_insert(0) += 1;
-                }
+        if i < member_set.len() {
+            member_set[i] = true;
+        }
+    }
+
+    for (i, text) in block_texts.iter().enumerate() {
+        let is_member = member_set[i];
+        for raw in text.split_whitespace() {
+            let trimmed = raw.trim_matches(|c: char| !c.is_alphanumeric());
+            let w = trimmed.to_lowercase();
+            if w.chars().count() <= 2 || STOPWORDS.contains(&w.as_str()) {
+                continue;
+            }
+            *corpus_counts.entry(w.clone()).or_insert(0) += 1;
+            corpus_total += 1;
+            if is_member {
+                display_forms
+                    .entry(w.clone())
+                    .or_insert_with(|| trimmed.to_string());
+                *cluster_counts.entry(w).or_insert(0) += 1;
+                cluster_total += 1;
             }
         }
     }
 
-    let mut words: Vec<(&&str, &usize)> = word_counts.iter().collect();
-    words.sort_by(|a, b| b.1.cmp(a.1));
+    if cluster_counts.is_empty() {
+        return String::new();
+    }
 
-    words
-        .iter()
+    let c_in_tot = (cluster_total as f64) + 1.0;
+    let c_all_tot = (corpus_total as f64) + 1.0;
+    let mut scored: Vec<(f64, usize, String)> = cluster_counts
+        .into_iter()
+        .map(|(w, c_in)| {
+            let c_all = *corpus_counts.get(&w).unwrap_or(&c_in) as f64;
+            let p_in = (c_in as f64 + 0.5) / c_in_tot;
+            let p_all = (c_all + 0.5) / c_all_tot;
+            let log_odds = (p_in / p_all).ln();
+            let disp = display_forms.remove(&w).unwrap_or(w);
+            (log_odds, c_in, disp)
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    scored
+        .into_iter()
         .take(3)
-        .map(|(w, _)| **w)
-        .collect::<Vec<&str>>()
+        .map(|(_, _, w)| w)
+        .collect::<Vec<String>>()
         .join("-")
 }
 
@@ -1283,5 +1332,23 @@ mod tests {
         );
         assert_eq!(emerged, 0);
         assert!(state.archetypes.is_empty());
+    }
+
+    #[test]
+    fn label_prefers_discriminative_terms_over_hungarian_stopwords() {
+        let texts = vec![
+            "nem és hogy a merkle bizonyíték ellenőrzése fut",
+            "nem és hogy merkle gyökér ellenőrzés rendben",
+            "nem és hogy merkle fa integritás",
+            "nem és hogy valami egészen más kávézó téma",
+            "nem és hogy másik általános beszélgetés",
+        ];
+        let label = generate_label(&[0, 1, 2], &texts);
+        assert!(!label.contains("nem"), "got stopword in label: {label}");
+        assert!(!label.contains("hogy"), "got stopword in label: {label}");
+        assert!(
+            label.contains("merkle"),
+            "expected discriminative term 'merkle', got: {label}"
+        );
     }
 }

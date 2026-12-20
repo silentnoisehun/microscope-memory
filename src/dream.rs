@@ -36,8 +36,10 @@ const REPLAY_ENERGY: f32 = 0.3;
 /// Co-activation pairs seen in 3+ replayed fingerprints get strengthened.
 const STRENGTHEN_MIN_APPEARANCES: usize = 3;
 
-/// Multiplier for strengthened co-activation pairs.
-const STRENGTHEN_MULTIPLIER: f32 = 1.5;
+/// Replay strengthening adds at most +1 (or +2 when emotionally coherent)
+/// up to a bounded cap so repeated dream cycles do not exponentially inflate
+/// pair counts (`136,572x` self-echo regression).
+const MAX_REPLAY_PAIR_COUNT: u32 = 32;
 
 /// Resonance field decay factor during dream.
 const FIELD_DREAM_DECAY: f32 = 0.8;
@@ -298,8 +300,11 @@ pub fn dream_consolidate_for_project(
                 .unwrap_or(1.0);
 
             if let Some(pair) = hebb.coactivations.get_mut(&(*a, *b)) {
-                pair.count = (pair.count as f32 * STRENGTHEN_MULTIPLIER * coherence_mult) as u32;
-                strengthened += 1;
+                if pair.count < MAX_REPLAY_PAIR_COUNT {
+                    let delta = if coherence_mult > 1.2 { 2 } else { 1 };
+                    pair.count = pair.count.saturating_add(delta).min(MAX_REPLAY_PAIR_COUNT);
+                    strengthened += 1;
+                }
             }
         } else if let Some(ref lookup) = emotion_lookup {
             // Emotionally incoherent pairs get extra pruning pressure
@@ -1496,10 +1501,22 @@ mod tests {
         let cycle = dream_consolidate(tmp.path(), 10, 0, 8).unwrap();
         assert!(cycle.strengthened_pairs > 0);
 
-        // Verify the pair was strengthened
+        // Verify the pair was strengthened without exponential inflation
         let hebb2 = HebbianState::load_or_init(tmp.path(), 10);
         let pair = hebb2.coactivations.get(&(0, 1)).unwrap();
-        assert!(pair.count > 5); // was 5, should be 5 * 1.5 = 7
+        assert!(pair.count > 5); // 5 -> 6 (bounded additive replay)
+
+        // Repeated dream cycles must stay bounded by MAX_REPLAY_PAIR_COUNT.
+        for _ in 0..40 {
+            dream_consolidate(tmp.path(), 10, 0, 8).unwrap();
+        }
+        let hebb3 = HebbianState::load_or_init(tmp.path(), 10);
+        let pair3 = hebb3.coactivations.get(&(0, 1)).unwrap();
+        assert!(
+            pair3.count <= MAX_REPLAY_PAIR_COUNT,
+            "replay must stay bounded, got {}",
+            pair3.count
+        );
     }
 
     #[test]

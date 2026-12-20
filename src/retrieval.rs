@@ -2056,6 +2056,35 @@ pub fn apply_update_temporal_promotion(hits: &mut [RankedHit], query: &str) {
             }
         }
     }
+
+    // Cap `reflections` echo in non-identity top-k results: on factual, rule,
+    // or temporal queries keep at most 2 reflections hits ahead of other
+    // available layers so self-reflection loops do not crowd out events/facts.
+    if !is_open_identity_query(query) && sweep_f32("MICROSCOPE_REFLECTIONS_CAP", 2.0) > 0.0 {
+        let cap = sweep_f32("MICROSCOPE_REFLECTIONS_CAP", 2.0).round() as usize;
+        let window = hits.len().min(10);
+        let refl_id = crate::layer_to_id("reflections");
+        let is_refl = |h: &RankedHit| h.layer_id == refl_id;
+        let mut front: Vec<usize> = Vec::with_capacity(window);
+        let mut overflow_refl: Vec<usize> = Vec::new();
+        let mut refl_seen = 0usize;
+        for (pos, hit) in hits[..window].iter().enumerate() {
+            if is_refl(hit) {
+                if refl_seen < cap {
+                    front.push(pos);
+                    refl_seen += 1;
+                } else {
+                    overflow_refl.push(pos);
+                }
+            } else {
+                front.push(pos);
+            }
+        }
+        if !overflow_refl.is_empty() {
+            front.extend(overflow_refl);
+            reorder_top_n(hits, front, window);
+        }
+    }
 }
 
 /// Abstention gate (2026-12-12 held-out diagnosis: 0/3 — a question
@@ -3288,5 +3317,35 @@ mod tests {
         assert!(identity_answer_hit(&fresh));
         let old = hit_layer(0.95, 9, "Zsófi naplót vezet minden este.", reflections, 6);
         assert!(!identity_answer_hit(&old));
+    }
+
+    #[test]
+    fn factual_query_caps_reflections_self_echo_to_two() {
+        let reflections = crate::layer_to_id("reflections");
+        let session = crate::layer_to_id("session");
+        let mut hits = vec![
+            hit_layer(0.70, 0, "Reflection 1 about myself.", reflections, 8),
+            hit_layer(0.72, 1, "Reflection 2 about self-model.", reflections, 8),
+            hit_layer(0.74, 2, "Reflection 3 repeating loop.", reflections, 8),
+            hit_layer(0.76, 3, "Reflection 4 repeating loop.", reflections, 8),
+            hit_layer(
+                0.80,
+                4,
+                "Event: deployed v2.1.0 release yesterday.",
+                session,
+                5,
+            ),
+            hit_layer(0.82, 5, "Event: gatekeeper checks passed.", session, 5),
+        ];
+        apply_update_temporal_promotion(&mut hits, "When was v2.1.0 deployed?");
+        let top4_refl = hits[..4]
+            .iter()
+            .filter(|h| h.layer_id == reflections)
+            .count();
+        assert!(
+            top4_refl <= 2,
+            "expected at most 2 reflections in top 4, got {top4_refl}"
+        );
+        assert!(hits[..4].iter().any(|h| h.text.contains("deployed v2.1.0")));
     }
 }

@@ -154,3 +154,4 @@ jobs:
           cargo test --test index_corruption --locked
           cargo test --test meta_writer_regression --locked
           cargo test --test enforcement_executor_e2e --locked
+          cargo test --test cognitive_audit_gate --locked

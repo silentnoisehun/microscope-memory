@@ -284,11 +284,98 @@ pub fn build_with_config(
             .confidence_for_text(&candidate.text)
             .or_else(|| ledger.records.get(&hash).map(|record| record.confidence));
     }
+    let identity_layer_id = crate::layer_to_id("identity");
+    let collect_identity_fallback = |existing: &[CoreMemory]| -> Vec<CoreMemory> {
+        let mut fb: Vec<CoreMemory> = Vec::new();
+        for e in appended.iter().filter(|e| {
+            e.layer_id == identity_layer_id
+                && e.importance < CORE_MEMORIES_MIN_IMP
+                && !crate::reverie::is_reverie_entry(e)
+        }) {
+            let text = crate::safe_truncate(&e.text, CORE_MEMORY_MAX_CHARS).to_string();
+            if existing.iter().any(|c| c.text == text) || fb.iter().any(|c| c.text == text) {
+                continue;
+            }
+            if atom_ledger.is_inactive_text(&text) || crate::reverie::is_reverie_text(&text) {
+                continue;
+            }
+            let obs = observation_state.get(e.text.trim());
+            if obs
+                .map(|(_, status)| timeline::is_inactive_status(*status))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            fb.push(CoreMemory {
+                text,
+                layer: "identity".to_string(),
+                importance: e.importance,
+                depth: 0,
+                ts_ms: obs.map(|(ts, _)| *ts),
+                confidence: None,
+            });
+        }
+        if let Some((_, (start, count))) = reader
+            .depth_ranges
+            .iter()
+            .enumerate()
+            .find(|(d, _)| *d == 3)
+        {
+            for idx in *start as usize..*start as usize + *count as usize {
+                let header = reader.header(idx);
+                if header.layer_id != identity_layer_id
+                    || header.importance >= CORE_MEMORIES_MIN_IMP
+                    || header.is_reverie()
+                {
+                    continue;
+                }
+                let raw = reader.text(idx);
+                let text = crate::safe_truncate(raw, CORE_MEMORY_MAX_CHARS).to_string();
+                if existing.iter().any(|c| c.text == text) || fb.iter().any(|c| c.text == text) {
+                    continue;
+                }
+                if atom_ledger.is_inactive_text(&text) || crate::reverie::is_reverie_text(&text) {
+                    continue;
+                }
+                let obs = observation_state.get(raw.trim());
+                if obs
+                    .map(|(_, status)| timeline::is_inactive_status(*status))
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                fb.push(CoreMemory {
+                    text,
+                    layer: "identity".to_string(),
+                    importance: header.importance,
+                    depth: 3,
+                    ts_ms: obs.map(|(ts, _)| *ts),
+                    confidence: None,
+                });
+            }
+        }
+        fb.sort_by_key(|a| std::cmp::Reverse(a.importance));
+        fb
+    };
+
     // Explicit confirmation first, then importance, confidence and freshness.
     // A default-confidence atom is not confirmation, so merely storing an
     // observation cannot promote it into the confirmed slot.
     sort_core_memories(&mut candidates, search);
     candidates.truncate(CORE_MEMORIES_TOP_N);
+    let has_identity = candidates.iter().any(|c| c.layer == "identity");
+    if !has_identity {
+        let fb = collect_identity_fallback(&candidates);
+        for item in fb.into_iter().take(2) {
+            if candidates.len() < CORE_MEMORIES_TOP_N {
+                candidates.push(item);
+            } else if !candidates.iter().any(|c| c.layer == "identity") {
+                if let Some(last) = candidates.last_mut() {
+                    *last = item;
+                }
+            }
+        }
+    }
     ctx.core_memories = candidates;
 
     ctx

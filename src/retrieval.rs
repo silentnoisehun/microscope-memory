@@ -253,6 +253,203 @@ pub fn ranked_ids(hits: &[RankedHit], k: usize) -> Vec<MemoryId> {
     hits.iter().take(k).map(|hit| hit.id).collect()
 }
 
+/// How wide the candidate pool is from which the reflections cap fills
+/// the returned top-k. Live diagnosis 2026-12-20: capping inside the
+/// already-chosen top-10 window only reordered that window, so 8-10
+/// reflections stayed in the top 10 — the overflow was never swapped
+/// for non-reflections hits ranked just outside the window. The cap
+/// therefore selects the top-k from a widened pool: at least
+/// `REFLECTIONS_CAP_POOL_MULTIPLIER` times k, and at least k +
+/// `REFLECTIONS_CAP_POOL_MIN_EXTRA`, whichever is wider. Live
+/// measurement 2026-12-20 set the width: on the house-work-order
+/// question only 2 of the first 50 ranked hits were non-reflections
+/// (positions 10 and 36; the next sat at 51, 56, 61, 64...), and on
+/// the fear question only 3 of 50 — a 5x pool still left 5
+/// reflections in the shown top-10 through the overflow rule. 10x
+/// reaches the sparse real memories without scanning the whole
+/// ranking tail.
+pub const REFLECTIONS_CAP_POOL_MULTIPLIER: usize = 10;
+pub const REFLECTIONS_CAP_POOL_MIN_EXTRA: usize = 40;
+
+/// Candidate-pool width for the reflections cap at return size `k`.
+pub fn reflections_cap_pool(k: usize) -> usize {
+    k.saturating_mul(REFLECTIONS_CAP_POOL_MULTIPLIER)
+        .max(k.saturating_add(REFLECTIONS_CAP_POOL_MIN_EXTRA))
+}
+
+/// Configured reflections cap for `query`, or `None` when the cap must
+/// not apply: open identity questions (self-reflection can be the
+/// correct answer shape there) and `MICROSCOPE_REFLECTIONS_CAP=0`
+/// (measurement off-switch). Default cap is 2.
+fn reflections_cap_for(query: &str) -> Option<usize> {
+    if is_open_identity_query(query) {
+        return None;
+    }
+    let cap = sweep_f32("MICROSCOPE_REFLECTIONS_CAP", 2.0);
+    if !cap.is_finite() || cap <= 0.0 {
+        return None;
+    }
+    Some(cap.round() as usize)
+}
+
+/// Final-selection reflections cap over an already ranked list.
+///
+/// Selects the first `k` from a widened pool (see
+/// `reflections_cap_pool`): at most `cap` reflections hits enter the
+/// top-k while non-reflections hits remain in the pool; deferred
+/// reflections fill leftover slots only when the pool has too few
+/// non-reflections hits. Relative order inside the selection and
+/// inside the remainder is preserved. Pool slot distances are
+/// reassigned in selection order (the pool's distance multiset is
+/// kept, sorted), so a caller-side sort by distance cannot undo the
+/// selection. Items past the pool are untouched.
+pub fn cap_reflections_with<T, IsRefl, GetDist, SetDist>(
+    items: Vec<T>,
+    k: usize,
+    cap: usize,
+    is_reflections: IsRefl,
+    get_distance: GetDist,
+    mut set_distance: SetDist,
+) -> Vec<T>
+where
+    IsRefl: Fn(&T) -> bool,
+    GetDist: Fn(&T) -> f32,
+    SetDist: FnMut(&mut T, f32),
+{
+    if k == 0 || cap == 0 || items.len() <= 1 {
+        return items;
+    }
+    let pool_len = reflections_cap_pool(k).min(items.len());
+    let mut items = items;
+    let tail: Vec<T> = items.split_off(pool_len);
+    let pool = items;
+
+    let mut selected: Vec<usize> = Vec::with_capacity(k.min(pool_len));
+    let mut remaining: Vec<usize> = Vec::new();
+    let mut reflections_seen = 0usize;
+    for (pos, item) in pool.iter().enumerate() {
+        let refl = is_reflections(item);
+        if selected.len() < k && (!refl || reflections_seen < cap) {
+            if refl {
+                reflections_seen += 1;
+            }
+            selected.push(pos);
+        } else {
+            remaining.push(pos);
+        }
+    }
+    // Overflow: reflections may fill the top-k only when the widened
+    // pool ran out of non-reflections hits.
+    if selected.len() < k {
+        let mut still_remaining: Vec<usize> = Vec::new();
+        for pos in remaining {
+            if selected.len() < k && is_reflections(&pool[pos]) {
+                selected.push(pos);
+            } else {
+                still_remaining.push(pos);
+            }
+        }
+        remaining = still_remaining;
+    }
+
+    let mut slots: Vec<f32> = pool.iter().map(&get_distance).collect();
+    slots.sort_by(|a, b| a.total_cmp(b));
+    let order: Vec<usize> = selected.into_iter().chain(remaining).collect();
+    let mut pool: Vec<Option<T>> = pool.into_iter().map(Some).collect();
+    let mut out: Vec<T> = Vec::with_capacity(pool_len + tail.len());
+    for (slot, pos) in order.into_iter().enumerate() {
+        let mut item = pool[pos].take().expect("each pool index used once");
+        set_distance(&mut item, slots[slot]);
+        out.push(item);
+    }
+    out.extend(tail);
+    out
+}
+
+/// Reflections cap for ranked hits at return size `k`. No-op on open
+/// identity questions and with `MICROSCOPE_REFLECTIONS_CAP=0`.
+pub fn apply_reflections_cap(hits: Vec<RankedHit>, query: &str, k: usize) -> Vec<RankedHit> {
+    let Some(cap) = reflections_cap_for(query) else {
+        return hits;
+    };
+    let reflections_id = crate::layer_to_id("reflections");
+    cap_reflections_with(
+        hits,
+        k,
+        cap,
+        |hit| hit.layer_id == reflections_id,
+        |hit| hit.distance,
+        |hit, distance| hit.distance = distance,
+    )
+}
+
+/// Reflections cap for the legacy `(distance, index, is_main)` result
+/// tuples the CLI and MCP renderers use, applied after their final
+/// sort so surface boosts cannot bring reflections back over the cap.
+/// `layer_of` resolves a tuple to its layer id.
+pub fn cap_reflections_results<LayerOf>(
+    results: Vec<(f32, usize, bool)>,
+    query: &str,
+    k: usize,
+    layer_of: LayerOf,
+) -> Vec<(f32, usize, bool)>
+where
+    LayerOf: Fn(&(f32, usize, bool)) -> u8,
+{
+    let Some(cap) = reflections_cap_for(query) else {
+        return results;
+    };
+    // Duplicate (index, is_main) tuples — e.g. several sentence
+    // projections promoted to the same parent — are skipped by the
+    // renderers, which then walk past the capped window into the
+    // overflow reflections. Dedupe first so the cap selects from
+    // exactly what can be shown (live diagnosis 2026-12-20: shown
+    // top-10 still held 5 reflections through this gap).
+    let mut seen = HashSet::new();
+    let results: Vec<(f32, usize, bool)> = results
+        .into_iter()
+        .filter(|result| seen.insert((result.1, result.2)))
+        .collect();
+    let reflections_id = crate::layer_to_id("reflections");
+    cap_reflections_with(
+        results,
+        k,
+        cap,
+        |result| layer_of(result) == reflections_id,
+        |result| result.0,
+        |result, distance| result.0 = distance,
+    )
+}
+
+/// Reflections cap for surface response items that carry a layer
+/// name and a distance (bridge `MemoryResponse` shape), applied as
+/// the last selection step before truncating to `k`.
+pub fn cap_reflections_by_layer_name<T, LayerOf, GetDist, SetDist>(
+    items: Vec<T>,
+    query: &str,
+    k: usize,
+    layer_of: LayerOf,
+    get_distance: GetDist,
+    set_distance: SetDist,
+) -> Vec<T>
+where
+    LayerOf: Fn(&T) -> &str,
+    GetDist: Fn(&T) -> f32,
+    SetDist: FnMut(&mut T, f32),
+{
+    let Some(cap) = reflections_cap_for(query) else {
+        return items;
+    };
+    cap_reflections_with(
+        items,
+        k,
+        cap,
+        |item| layer_of(item) == "reflections",
+        get_distance,
+        set_distance,
+    )
+}
+
 /// Semantic matches from the consolidated index and from the append log.
 #[derive(Debug, Default)]
 pub struct SemanticCandidates {
@@ -1391,7 +1588,14 @@ pub fn rank_candidates(
     if should_abstain(query, &deduped, best_similarity, max_lex) {
         return Vec::new();
     }
-    deduped
+    // Final selection: cap reflections self-echo in the returned
+    // top-10, selecting from a widened pool so overflow reflections
+    // are swapped for non-reflections hits ranked outside the old
+    // window. Runs after every demotion/collapse above, so none of
+    // them can bring reflections back over the cap. Surfaces that
+    // boost and re-sort afterwards (CLI/MCP/bridge) re-apply the cap
+    // with their real k as their own last step.
+    apply_reflections_cap(deduped, query, 10)
 }
 
 fn word_tokens(text: &str) -> Vec<String> {
@@ -2057,34 +2261,13 @@ pub fn apply_update_temporal_promotion(hits: &mut [RankedHit], query: &str) {
         }
     }
 
-    // Cap `reflections` echo in non-identity top-k results: on factual, rule,
-    // or temporal queries keep at most 2 reflections hits ahead of other
-    // available layers so self-reflection loops do not crowd out events/facts.
-    if !is_open_identity_query(query) && sweep_f32("MICROSCOPE_REFLECTIONS_CAP", 2.0) > 0.0 {
-        let cap = sweep_f32("MICROSCOPE_REFLECTIONS_CAP", 2.0).round() as usize;
-        let window = hits.len().min(10);
-        let refl_id = crate::layer_to_id("reflections");
-        let is_refl = |h: &RankedHit| h.layer_id == refl_id;
-        let mut front: Vec<usize> = Vec::with_capacity(window);
-        let mut overflow_refl: Vec<usize> = Vec::new();
-        let mut refl_seen = 0usize;
-        for (pos, hit) in hits[..window].iter().enumerate() {
-            if is_refl(hit) {
-                if refl_seen < cap {
-                    front.push(pos);
-                    refl_seen += 1;
-                } else {
-                    overflow_refl.push(pos);
-                }
-            } else {
-                front.push(pos);
-            }
-        }
-        if !overflow_refl.is_empty() {
-            front.extend(overflow_refl);
-            reorder_top_n(hits, front, window);
-        }
-    }
+    // The reflections self-echo cap is deliberately NOT applied here:
+    // this promotion step only sees the head of the ranking, and
+    // capping inside that window cannot swap overflow reflections for
+    // non-reflections hits ranked outside it (live diagnosis
+    // 2026-12-20). It runs as the final selection instead — see
+    // `apply_reflections_cap` at the end of `rank_candidates` and the
+    // surface-level re-application after caller boosts.
 }
 
 /// Abstention gate (2026-12-12 held-out diagnosis: 0/3 — a question
@@ -3319,11 +3502,23 @@ mod tests {
         assert!(!identity_answer_hit(&old));
     }
 
+    fn cap_hits(hits: Vec<RankedHit>, k: usize, cap: usize) -> Vec<RankedHit> {
+        let reflections = crate::layer_to_id("reflections");
+        cap_reflections_with(
+            hits,
+            k,
+            cap,
+            |hit| hit.layer_id == reflections,
+            |hit| hit.distance,
+            |hit, distance| hit.distance = distance,
+        )
+    }
+
     #[test]
     fn factual_query_caps_reflections_self_echo_to_two() {
         let reflections = crate::layer_to_id("reflections");
         let session = crate::layer_to_id("session");
-        let mut hits = vec![
+        let hits = vec![
             hit_layer(0.70, 0, "Reflection 1 about myself.", reflections, 8),
             hit_layer(0.72, 1, "Reflection 2 about self-model.", reflections, 8),
             hit_layer(0.74, 2, "Reflection 3 repeating loop.", reflections, 8),
@@ -3337,15 +3532,200 @@ mod tests {
             ),
             hit_layer(0.82, 5, "Event: gatekeeper checks passed.", session, 5),
         ];
-        apply_update_temporal_promotion(&mut hits, "When was v2.1.0 deployed?");
-        let top4_refl = hits[..4]
+        let capped = cap_hits(hits, 4, 2);
+        let top4_refl = capped[..4]
             .iter()
             .filter(|h| h.layer_id == reflections)
             .count();
-        assert!(
-            top4_refl <= 2,
-            "expected at most 2 reflections in top 4, got {top4_refl}"
+        assert_eq!(top4_refl, 2, "expected exactly 2 reflections in top 4");
+        assert!(capped[..4]
+            .iter()
+            .any(|h| h.text.contains("deployed v2.1.0")));
+    }
+
+    #[test]
+    fn reflections_cap_swaps_overflow_from_widened_pool() {
+        // Live shape 2026-12-20: the whole top-10 window is
+        // reflections; the real memories sit outside it. The cap must
+        // pull them in, not merely reorder the window.
+        let reflections = crate::layer_to_id("reflections");
+        let identity = crate::layer_to_id("identity");
+        let long_term = crate::layer_to_id("long_term");
+        let mut hits: Vec<RankedHit> = (0..12)
+            .map(|i| {
+                hit_layer(
+                    0.70 + i as f32 * 0.01,
+                    i,
+                    &format!("Reflection {i} repeating loop."),
+                    reflections,
+                    8,
+                )
+            })
+            .collect();
+        for (j, layer) in [
+            identity, long_term, identity, long_term, identity, long_term, identity, long_term,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            hits.push(hit_layer(
+                0.85 + j as f32 * 0.01,
+                100 + j,
+                &format!("Real memory {j}."),
+                layer,
+                6,
+            ));
+        }
+        let capped = cap_hits(hits, 10, 2);
+        let top10_refl = capped[..10]
+            .iter()
+            .filter(|h| h.layer_id == reflections)
+            .count();
+        assert_eq!(top10_refl, 2, "top-10 must hold at most cap reflections");
+        assert_eq!(
+            capped[..10]
+                .iter()
+                .filter(|h| h.text.starts_with("Real memory"))
+                .count(),
+            8,
+            "freed slots must be filled from outside the old window"
         );
-        assert!(hits[..4].iter().any(|h| h.text.contains("deployed v2.1.0")));
+        // Slot distances: a caller-side sort by distance keeps the
+        // selection (the first 10 distances are the 10 smallest).
+        let mut sorted = capped.clone();
+        sorted.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        assert_eq!(
+            sorted[..10]
+                .iter()
+                .filter(|h| h.layer_id == reflections)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn reflections_cap_overflow_only_without_non_reflections() {
+        let reflections = crate::layer_to_id("reflections");
+        let session = crate::layer_to_id("session");
+        let mut hits: Vec<RankedHit> = (0..6)
+            .map(|i| {
+                hit_layer(
+                    0.70 + i as f32 * 0.01,
+                    i,
+                    &format!("Reflection {i}."),
+                    reflections,
+                    8,
+                )
+            })
+            .collect();
+        hits.push(hit_layer(0.90, 50, "Only real event.", session, 5));
+        let capped = cap_hits(hits, 4, 2);
+        // Pool has one non-reflections hit, so one overflow reflection
+        // fills the last slot: 3 reflections + the event.
+        assert_eq!(
+            capped[..4]
+                .iter()
+                .filter(|h| h.layer_id == reflections)
+                .count(),
+            3
+        );
+        assert!(capped[..4]
+            .iter()
+            .any(|h| h.text.contains("Only real event")));
+    }
+
+    #[test]
+    fn reflections_cap_zero_disables_and_long_term_untouched() {
+        let reflections = crate::layer_to_id("reflections");
+        let long_term = crate::layer_to_id("long_term");
+        let hits: Vec<RankedHit> = (0..6)
+            .map(|i| {
+                hit_layer(
+                    0.70 + i as f32 * 0.01,
+                    i,
+                    &format!("Reflection {i}."),
+                    reflections,
+                    8,
+                )
+            })
+            .collect();
+        let uncapped = cap_hits(hits.clone(), 4, 0);
+        assert_eq!(
+            uncapped.iter().map(|h| h.id).collect::<Vec<_>>(),
+            hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+            "cap=0 must leave the ranking untouched"
+        );
+        // LongMemEval shape: long_term only, order and distances kept.
+        let lt_hits: Vec<RankedHit> = (0..12)
+            .map(|i| {
+                hit_layer(
+                    0.70 + i as f32 * 0.01,
+                    i,
+                    &format!("Turn {i}."),
+                    long_term,
+                    5,
+                )
+            })
+            .collect();
+        let capped = cap_hits(lt_hits.clone(), 10, 2);
+        assert_eq!(
+            capped.iter().map(|h| h.id).collect::<Vec<_>>(),
+            lt_hits.iter().map(|h| h.id).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn reflections_cap_results_dedupes_before_capping() {
+        // Duplicate parent tuples inside the capped window must not
+        // let the renderer walk into overflow reflections.
+        let reflections = crate::layer_to_id("reflections");
+        let identity = crate::layer_to_id("identity");
+        let mut results: Vec<(f32, usize, bool)> = vec![
+            (0.70, 0, true),
+            (0.71, 1, true),
+            (0.72, 2, true),
+            (0.72, 2, true),
+            (0.72, 2, true),
+            (0.72, 2, true),
+        ];
+        for i in 0..8 {
+            results.push((0.80 + i as f32 * 0.01, 100 + i, true));
+        }
+        let capped = cap_reflections_results(results, "mi a ház munkarendje?", 4, |result| {
+            if result.1 >= 100 || result.1 == 2 {
+                identity
+            } else {
+                reflections
+            }
+        });
+        let shown_refl = capped[..4].iter().filter(|result| result.1 < 2).count();
+        assert_eq!(shown_refl, 2);
+        assert_eq!(
+            capped.iter().filter(|result| result.1 == 2).count(),
+            1,
+            "duplicate tuples collapse to one"
+        );
+    }
+
+    #[test]
+    fn reflections_cap_skips_open_identity_query() {
+        let reflections = crate::layer_to_id("reflections");
+        let hits: Vec<RankedHit> = (0..8)
+            .map(|i| {
+                hit_layer(
+                    0.70 + i as f32 * 0.01,
+                    i,
+                    &format!("Reflection {i} about who I am."),
+                    reflections,
+                    8,
+                )
+            })
+            .collect();
+        let capped = apply_reflections_cap(hits.clone(), "ki vagyok én?", 4);
+        assert_eq!(
+            capped.iter().map(|h| h.id).collect::<Vec<_>>(),
+            hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+            "identity questions keep their reflections"
+        );
     }
 }

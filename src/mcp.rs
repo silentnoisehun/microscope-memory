@@ -1068,6 +1068,20 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
         );
 
         all_results.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Last selection step: reflections self-echo cap with the
+        // real k, after spreading activation, caller boosts and the
+        // final sort (same rule as the CLI surface).
+        all_results = crate::retrieval::cap_reflections_results(all_results, query, k, |result| {
+            let (_, idx, is_main) = *result;
+            if is_main {
+                reader.header(idx).layer_id
+            } else {
+                appended
+                    .get(idx - 1_000_000)
+                    .map(|entry| entry.layer_id)
+                    .unwrap_or(255)
+            }
+        });
 
         let mut output = format!("Recall '{}' (zoom D{}..D{})", query, zoom_lo, zoom_hi);
         // Load evidence ledger for confidence/class display.

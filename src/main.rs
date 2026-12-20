@@ -619,6 +619,22 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
 
     let mut seen = std::collections::HashSet::new();
     all_results.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Last selection step: reflections self-echo cap with the real k,
+    // after every caller boost and the final sort, selecting from a
+    // widened pool so overflow reflections are swapped for real
+    // memories ranked outside the old top-k window.
+    all_results =
+        microscope_memory::retrieval::cap_reflections_results(all_results, query, k, |result| {
+            let (_, idx, is_main) = *result;
+            if is_main {
+                reader.header(idx).layer_id
+            } else {
+                appended
+                    .get(idx - 1_000_000)
+                    .map(|entry| entry.layer_id)
+                    .unwrap_or(255)
+            }
+        });
     trace_phase("sort", t0.elapsed().as_secs_f64() * 1000.0 - t_mark);
     t_mark = t0.elapsed().as_secs_f64() * 1000.0;
     let mut shown = 0;

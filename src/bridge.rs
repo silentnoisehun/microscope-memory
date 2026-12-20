@@ -573,7 +573,7 @@ async fn recall_request_handler(
         active_project: active,
         include_global: true,
         min_importance: 0,
-        max_results: k,
+        max_results: crate::retrieval::reflections_cap_pool(k),
     };
 
     let reader = state.reader()?;
@@ -584,8 +584,16 @@ async fn recall_request_handler(
         &state.config.embedding,
     );
     let depth = crate::auto_depth(&payload.query);
-    let results =
-        reader.radial_search_with_options(&state.config, qx, qy, qz, depth, 0.5, k, Some(&opts));
+    let results = reader.radial_search_with_options(
+        &state.config,
+        qx,
+        qy,
+        qz,
+        depth,
+        0.5,
+        crate::retrieval::reflections_cap_pool(k),
+        Some(&opts),
+    );
 
     let append_path = Path::new(&state.config.paths.output_dir).join("append.bin");
     let appended = crate::read_append_log(&append_path);
@@ -652,14 +660,25 @@ async fn recall_request_handler(
             memory_scope: "active".to_string(),
             dedup_depths: Vec::new(),
         });
-        if response.len() >= k {
+        if response.len() >= crate::retrieval::reflections_cap_pool(k) {
             break;
         }
     }
 
     // Apply the same content deduplication as recall: the same fact stored at
-    // several depths must not consume every slot of the top-k.
-    let response = dedup_by_text(response, k);
+    // several depths must not consume every slot of the top-k. Dedup runs
+    // over the widened cap pool; the reflections cap is the last
+    // selection step before truncating to k.
+    let response = dedup_by_text(response, crate::retrieval::reflections_cap_pool(k));
+    let mut response = crate::retrieval::cap_reflections_by_layer_name(
+        response,
+        &payload.query,
+        k,
+        |item| item.layer.as_str(),
+        |item| item.distance,
+        |item, distance| item.distance = distance,
+    );
+    response.truncate(k);
 
     // Spine-busz: a /project/recall jegyzése, ugyanúgy mint a recall_internal
     // (ez az útvonal sugár-kereséssel dolgozik, nem a közös rankkal, ezért
@@ -954,7 +973,19 @@ fn recall_internal(
         });
     }
 
-    let response = dedup_by_text(response, k);
+    // Dedup over the widened cap pool, then the reflections
+    // self-echo cap as the last selection step, then truncate to k:
+    // dedup must not pull overflow reflections back into the top-k.
+    let response = dedup_by_text(response, crate::retrieval::reflections_cap_pool(k));
+    let mut response = crate::retrieval::cap_reflections_by_layer_name(
+        response,
+        query,
+        k,
+        |item| item.layer.as_str(),
+        |item| item.distance,
+        |item, distance| item.distance = distance,
+    );
+    response.truncate(k);
 
     // Spine-busz: a recall jegyzése (MEM_RECALLS +1, MEM_HITS / MEM_MISSES,
     // CONFIDENCE / FOCUS / COHERENCE a találatok távolságából, MEM_TOTAL,

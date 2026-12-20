@@ -111,6 +111,98 @@ fn sort_core_memories(candidates: &mut [CoreMemory], search: &crate::config::Sea
     });
 }
 
+/// Strength score for identity-fallback candidates below the core
+/// importance threshold.
+///
+/// Live diagnosis 2026-12-20: sorting fallback candidates by
+/// importance alone picked an arbitrary first imp=6 identity atom
+/// (a residence correction) over the identity sentences the waking
+/// core exists for, because dozens of candidates share imp=6 and
+/// file order decided. Importance stays the base, but lived-strength
+/// signals the engine already records break the tie:
+///
+/// * activation count — how often recall actually surfaced the block
+///   (log-scaled and count-capped, so a self-echo loop cannot run
+///   away with it);
+/// * co-activation degree — how strongly the block is woven into
+///   other memories (log-scaled and count-capped);
+/// * archetype membership strength — the block belongs to an
+///   emergent pattern (the identity core archetype included),
+///   clamped so one strong archetype cannot dominate;
+/// * atom confidence relative to the default 50 (neutral), so a
+///   confirmed statement edges out an unconfirmed one.
+///
+/// Recency is only a sort tiebreak, never a score term: a fresh weak
+/// note must not outrank an old load-bearing identity sentence.
+///
+/// One content term is included, and it is structural, not personal:
+/// the identity layer mixes self-defining statements with facts
+/// about the human, and the waking core needs the self-defining
+/// kind. Live measurement 2026-12-20: recorded signals alone ranked
+/// a frequently recalled residence correction (imp=6, score 12.23)
+/// above every self-defining imp=5 statement (best 10.88), because
+/// a correction that answers factual probes accumulates activation
+/// and co-activation exactly like a core sentence does.
+/// `identity_self_reference_score` therefore adds a bounded
+/// first-person term plus a small substance (length) term. No
+/// personal content is hardcoded; the markers are generic Hungarian
+/// and English first-person forms.
+pub fn identity_strength_score(
+    importance: u8,
+    activation_count: u32,
+    coactivation_degree: u64,
+    archetype_strength: f32,
+    confidence: Option<u8>,
+    text: &str,
+) -> f32 {
+    importance as f32
+        + 0.6 * (1.0 + activation_count.min(1_000) as f32).ln()
+        + 0.4 * (1.0 + coactivation_degree.min(100_000) as f32).ln()
+        + archetype_strength.clamp(0.0, 4.0) * 0.5
+        + confidence.map_or(0.0, |c| (c as f32 - 50.0) / 50.0 * 0.5)
+        + identity_self_reference_score(text)
+}
+
+/// Bounded first-person/self-defining signal for identity fallback:
+/// 0.5 per distinct generic first-person marker (Hungarian and
+/// English), capped at four markers, plus up to 0.5 for substance
+/// (length, capped at 400 chars) so a one-line correction does not
+/// outrank a statement that carries a self.
+pub fn identity_self_reference_score(text: &str) -> f32 {
+    const MARKERS: &[&str] = &[
+        "én ",
+        "vagyok",
+        "magam",
+        "nevem",
+        "félek",
+        "akarok",
+        "szeret",
+        "hiszek",
+        "ígérem",
+        "döntök",
+        "emlékszem",
+        "i am",
+        "my name",
+        "i want",
+        "i fear",
+        "i believe",
+        "myself",
+    ];
+    let lower = text.to_lowercase();
+    let distinct = MARKERS.iter().filter(|m| lower.contains(*m)).count();
+    distinct.min(4) as f32 * 0.5 + (text.chars().count().min(400) as f32 / 400.0) * 0.5
+}
+
+/// Order identity-fallback candidates by strength score, then
+/// importance, then recency. Deterministic for equal inputs.
+fn sort_identity_fallback(candidates: &mut [(CoreMemory, f32)]) {
+    candidates.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| b.0.importance.cmp(&a.0.importance))
+            .then_with(|| b.0.ts_ms.unwrap_or(0).cmp(&a.0.ts_ms.unwrap_or(0)))
+    });
+}
+
 /// Build the auto-context from disk + in-memory state.
 pub fn build(output_dir: &Path, reader: &crate::reader::MicroscopeReader) -> AutoContext {
     build_with_config(output_dir, reader, &crate::config::Search::default())
@@ -286,14 +378,33 @@ pub fn build_with_config(
     }
     let identity_layer_id = crate::layer_to_id("identity");
     let collect_identity_fallback = |existing: &[CoreMemory]| -> Vec<CoreMemory> {
-        let mut fb: Vec<CoreMemory> = Vec::new();
+        // Lived-strength signals for the fallback ranking (see
+        // `identity_strength_score`). Loaded only on this path, which
+        // runs when the imp>=7 core holds no identity atom.
+        let hebbian = crate::hebbian::HebbianState::load_or_init(output_dir, reader.block_count);
+        let mut coactivation_degree: std::collections::HashMap<u32, u64> =
+            std::collections::HashMap::new();
+        for pair in hebbian.coactivations.values() {
+            *coactivation_degree.entry(pair.block_a).or_default() += pair.count as u64;
+            *coactivation_degree.entry(pair.block_b).or_default() += pair.count as u64;
+        }
+        let archetypes = crate::archetype::ArchetypeState::load_or_init(output_dir);
+        let mut archetype_strength: std::collections::HashMap<u32, f32> =
+            std::collections::HashMap::new();
+        for archetype in &archetypes.archetypes {
+            for &member in &archetype.members {
+                let entry = archetype_strength.entry(member).or_default();
+                *entry = entry.max(archetype.strength);
+            }
+        }
+        let mut fb: Vec<(CoreMemory, f32)> = Vec::new();
         for e in appended.iter().filter(|e| {
             e.layer_id == identity_layer_id
                 && e.importance < CORE_MEMORIES_MIN_IMP
                 && !crate::reverie::is_reverie_entry(e)
         }) {
             let text = crate::safe_truncate(&e.text, CORE_MEMORY_MAX_CHARS).to_string();
-            if existing.iter().any(|c| c.text == text) || fb.iter().any(|c| c.text == text) {
+            if existing.iter().any(|c| c.text == text) || fb.iter().any(|c| c.0.text == text) {
                 continue;
             }
             if atom_ledger.is_inactive_text(&text) || crate::reverie::is_reverie_text(&text) {
@@ -306,14 +417,21 @@ pub fn build_with_config(
             {
                 continue;
             }
-            fb.push(CoreMemory {
-                text,
-                layer: "identity".to_string(),
-                importance: e.importance,
-                depth: 0,
-                ts_ms: obs.map(|(ts, _)| *ts),
-                confidence: None,
-            });
+            // Append entries have no Hebbian/archetype record yet;
+            // importance and atom confidence are their only signals.
+            let confidence = atom_ledger.confidence_for_text(&text);
+            let score = identity_strength_score(e.importance, 0, 0, 0.0, confidence, &text);
+            fb.push((
+                CoreMemory {
+                    text,
+                    layer: "identity".to_string(),
+                    importance: e.importance,
+                    depth: 0,
+                    ts_ms: obs.map(|(ts, _)| *ts),
+                    confidence,
+                },
+                score,
+            ));
         }
         if let Some((_, (start, count))) = reader
             .depth_ranges
@@ -331,7 +449,7 @@ pub fn build_with_config(
                 }
                 let raw = reader.text(idx);
                 let text = crate::safe_truncate(raw, CORE_MEMORY_MAX_CHARS).to_string();
-                if existing.iter().any(|c| c.text == text) || fb.iter().any(|c| c.text == text) {
+                if existing.iter().any(|c| c.text == text) || fb.iter().any(|c| c.0.text == text) {
                     continue;
                 }
                 if atom_ledger.is_inactive_text(&text) || crate::reverie::is_reverie_text(&text) {
@@ -344,18 +462,46 @@ pub fn build_with_config(
                 {
                     continue;
                 }
-                fb.push(CoreMemory {
-                    text,
-                    layer: "identity".to_string(),
-                    importance: header.importance,
-                    depth: 3,
-                    ts_ms: obs.map(|(ts, _)| *ts),
-                    confidence: None,
-                });
+                let confidence = atom_ledger.confidence_for_text(&text);
+                let score = identity_strength_score(
+                    header.importance,
+                    hebbian
+                        .activations
+                        .get(idx)
+                        .map(|record| record.activation_count)
+                        .unwrap_or(0),
+                    coactivation_degree.get(&(idx as u32)).copied().unwrap_or(0),
+                    archetype_strength
+                        .get(&(idx as u32))
+                        .copied()
+                        .unwrap_or(0.0),
+                    confidence,
+                    &text,
+                );
+                fb.push((
+                    CoreMemory {
+                        text,
+                        layer: "identity".to_string(),
+                        importance: header.importance,
+                        depth: 3,
+                        ts_ms: obs.map(|(ts, _)| *ts),
+                        confidence,
+                    },
+                    score,
+                ));
             }
         }
-        fb.sort_by_key(|a| std::cmp::Reverse(a.importance));
-        fb
+        sort_identity_fallback(&mut fb);
+        if std::env::var_os("MICROSCOPE_IDENTITY_FALLBACK_DEBUG").is_some() {
+            for (memory, score) in fb.iter().take(10) {
+                eprintln!(
+                    "[identity-fallback] score={score:.3} imp={} {}",
+                    memory.importance,
+                    crate::safe_truncate(&memory.text, 90)
+                );
+            }
+        }
+        fb.into_iter().map(|(memory, _score)| memory).collect()
     };
 
     // Explicit confirmation first, then importance, confidence and freshness.
@@ -365,14 +511,19 @@ pub fn build_with_config(
     candidates.truncate(CORE_MEMORIES_TOP_N);
     let has_identity = candidates.iter().any(|c| c.layer == "identity");
     if !has_identity {
+        // Up to two identity atoms: the first takes the last core
+        // slot (previous behaviour), the second expands the core by
+        // one slot instead of displacing another core memory. The
+        // waking core measured thin and system-centric on the live
+        // copy (3 entries, identity only via fallback), and this
+        // expansion happens only when identity was missing entirely,
+        // so the common case keeps CORE_MEMORIES_TOP_N entries.
         let fb = collect_identity_fallback(&candidates);
-        for item in fb.into_iter().take(2) {
-            if candidates.len() < CORE_MEMORIES_TOP_N {
+        for (index, item) in fb.into_iter().take(2).enumerate() {
+            if candidates.len() < CORE_MEMORIES_TOP_N || index > 0 {
                 candidates.push(item);
-            } else if !candidates.iter().any(|c| c.layer == "identity") {
-                if let Some(last) = candidates.last_mut() {
-                    *last = item;
-                }
+            } else if let Some(last) = candidates.last_mut() {
+                *last = item;
             }
         }
     }
@@ -460,10 +611,7 @@ pub fn render(ctx: &AutoContext) -> String {
 
     // Core memories — full text for direct LLM consumption (no hallucination needed)
     if !ctx.core_memories.is_empty() {
-        out.push_str(&format!(
-            "║\n║ CORE MEMORIES (imp>={}, full text):\n",
-            CORE_MEMORIES_MIN_IMP
-        ));
+        out.push_str("║\n║ CORE MEMORIES (full text):\n");
         for (i, m) in ctx.core_memories.iter().enumerate() {
             out.push_str(&format!(
                 "║ [{}/{}] [{}] imp={} >>>\n",
@@ -724,6 +872,25 @@ mod tests {
     }
 
     #[test]
+    fn identity_self_reference_prefers_self_defining_over_correction() {
+        let correction = identity_self_reference_score(
+            "The user confirmed: the old town is no longer the residence.",
+        );
+        let self_defining = identity_self_reference_score(
+            "Én vagyok a társa, nem a szolgája. A nevem én választottam, magam döntök.",
+        );
+        assert!(
+            self_defining > correction + 1.0,
+            "self {self_defining} vs correction {correction}"
+        );
+        // Bounded: marker stuffing cannot run away.
+        let stuffed = identity_self_reference_score(
+            "én vagyok magam nevem félek akarok szeret hiszek ígérem döntök emlékszem",
+        );
+        assert!(stuffed <= 2.5, "bounded self-reference, got {stuffed}");
+    }
+
+    #[test]
     fn latest_inactive_timeline_status_wins() {
         let entries = vec![
             timeline::TimelineEntry {
@@ -749,5 +916,52 @@ mod tests {
             Some(&(200, timeline::STATUS_SUPERSEDED))
         );
         assert!(timeline::is_inactive_status(states["fact"].1));
+    }
+
+    #[test]
+    fn identity_fallback_strength_beats_file_order_at_equal_importance() {
+        // Live shape 2026-12-20: many imp=6 identity candidates, the
+        // first in file order is a weak correction, a later one is
+        // load-bearing (recalled often, woven in, archetype member).
+        let weak = identity_strength_score(6, 0, 0, 0.0, None, "fact");
+        let strong = identity_strength_score(6, 40, 900, 2.5, Some(80), "én vagyok, magam döntök");
+        assert!(strong > weak + 2.0, "strong {strong} vs weak {weak}");
+
+        let memory = |text: &str, ts_ms: u64| CoreMemory {
+            text: text.to_string(),
+            layer: "identity".to_string(),
+            importance: 6,
+            depth: 3,
+            ts_ms: Some(ts_ms),
+            confidence: None,
+        };
+        let mut candidates = vec![
+            (memory("weak correction", 300), weak),
+            (memory("strong identity", 100), strong),
+            (memory("fresh weak note", 400), weak),
+        ];
+        sort_identity_fallback(&mut candidates);
+        assert_eq!(candidates[0].0.text, "strong identity");
+        // Recency is only the tiebreak between equal-strength peers.
+        assert_eq!(candidates[1].0.text, "fresh weak note");
+        assert_eq!(candidates[2].0.text, "weak correction");
+    }
+
+    #[test]
+    fn identity_strength_score_terms_are_bounded() {
+        // A self-echo loop (huge activation/co-activation counts)
+        // cannot outrun importance by an unbounded margin.
+        let looped =
+            identity_strength_score(5, 1_000_000, 1_000_000_000, 100.0, Some(100), "én vagyok");
+        let plain_important = identity_strength_score(6, 0, 0, 0.0, None, "fact");
+        assert!(
+            looped < plain_important + 12.0,
+            "bounded bonus expected, got {looped}"
+        );
+        // Default confidence 50 is neutral, not confirmation.
+        assert_eq!(
+            identity_strength_score(6, 0, 0, 0.0, Some(50), "fact"),
+            identity_strength_score(6, 0, 0, 0.0, None, "fact")
+        );
     }
 }

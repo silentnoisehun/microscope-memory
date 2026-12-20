@@ -64,13 +64,14 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 
 **The 60-question pilot** (the first ten questions per category of the same file — the default of the one-click script) is the same measurement on a subset: **NDCG@10 53.1 vs FAISS 51.4 (+1.7)**, turn recall@10 **77.8%** vs 72.2% (+5.6%).
 
-**End-to-end LLM QA check (`scripts/eval_longmemeval/eval_qa_llm.py`, `subq/subq-savant-latest`, `n=60` stratified non-abstention, `seed=42`, same reader + judge):**
-- **Tight context (`top_k=3`):** Microscope `21bd383` **45.00%** vs FAISS **35.00%** (**+10.00 pp**, 95% CI **[+3.33, +18.33]**; `knowledge-update` 30% vs 10%, `multi-session` 30% vs 20%, `single-session-assistant` 100% vs 80%, `single-session-user` 90% vs 80%, `temporal-reasoning` 20% vs 20%).
+**End-to-end LLM QA check (`scripts/eval_longmemeval/eval_qa_llm.py`, `subq/subq-savant-latest`, `n=60` pilot sample, `seed=42`, `21bd383`, same reader + judge):**
+- **Tight context (`top_k=3`):** Microscope `21bd383` **45.00%** vs FAISS **35.00%** (**+10.00 pp**, 95% CI **[+3.33, +18.33]**; `knowledge-update` 30% vs 10%, `multi-session` 30% vs 20%, `single-session-assistant` 100% vs 80%, `single-session-user` 90% vs 80%, `temporal-reasoning` 20% vs 20%). Note: directional `n=60` pilot check (`seed=42`), not a held-out full-set run.
 - **Wide context (`top_k=10`):** **56.67% vs 56.67%** (`0.00 pp`, 95% CI `[-8.33, +8.33]`; `knowledge-update` 70% vs 60%): when 10 turns fit in context, the reader LLM absorbs lower-ranked FAISS hits, whereas under a `top_k=3` budget the ranking lead translates directly into QA accuracy. (`single-session-preference` scored 0% on both sides under the strict factual YES/NO judge because LongMemEval preference references are rubric descriptions.)
 
-**Second embedding model check (`BAAI/bge-small-en-v1.5`, 384-dim, `n=60` pilot, zero LLM, `7e90927`):**
-- **ALL:** NDCG@10 **64.1 vs 56.8** (**+7.27**, bootstrap 95% CI **[+1.49, +12.95]**, 10,000 resamples, `seed=42`); `T_R@3` **65.7% vs 52.7%** (+13.0%), `T_R@5` **74.9% vs 62.2%** (+12.7%), `T_R@10` **83.3% vs 74.4%** (+8.9%).
-- Per category (NDCG@10, Microscope vs FAISS): `knowledge-update` **78.0 vs 64.8** (+13.2), `single-session-user` **70.5 vs 48.3** (+22.2), `temporal-reasoning` **60.6 vs 49.1** (+11.5), `multi-session` 46.4 vs 46.5 (-0.1), `single-session-assistant` 58.2 vs 58.9 (-0.7), `single-session-preference` 70.7 vs **73.2** (-2.5, `T_R@3` **76.7%** vs 70.0%). Pre-fix `21bd383` scored **62.4 vs 56.8** (`+5.60`, CI `[-0.35, +11.45]`) before `7e90927` fixed `should_abstain` dropping paraphrase hits.
+**Second embedding model check (`BAAI/bge-small-en-v1.5`, 384-dim, `n=60` pilot, `seed=42`, zero LLM, `7e90927`):**
+- **ALL (`n=60` pilot):** NDCG@10 **64.1 vs 56.8** (**+7.27**, bootstrap 95% CI **[+1.49, +12.95]**, 10,000 resamples, `seed=42`); `T_R@3` **65.7% vs 52.7%** (+13.0%), `T_R@5` **74.9% vs 62.2%** (+12.7%), `T_R@10` **83.3% vs 74.4%** (+8.9%).
+- Per category (NDCG@10, Microscope vs FAISS): `knowledge-update` **78.0 vs 64.8** (+13.2), `single-session-user` **70.5 vs 48.3** (+22.2), `temporal-reasoning` **60.6 vs 49.1** (+11.5), `multi-session` 46.4 vs 46.5 (-0.1), `single-session-assistant` 58.2 vs 58.9 (-0.7), `single-session-preference` 70.7 vs **73.2** (-2.5).
+- Methodological caveat: directional `n=60` pilot result, not a 500-question or held-out confirmation. Pre-fix `21bd383` scored **62.4 vs 56.8** (`+5.60`, CI `[-0.35, +11.45]`) on this same `seed=42` pilot, where `32260d93` was diagnosed; the `7e90927` re-run is a post-fix re-measurement on the same 60 questions (one question shifted `single-session-preference` from `60.7` to `70.7`). Full validation requires a fresh held-out seed or a 500-question `bge-small` run.
 
 
 ---

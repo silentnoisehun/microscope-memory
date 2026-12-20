@@ -68,9 +68,9 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 - **Tight context (`top_k=3`):** Microscope `21bd383` **45.00%** vs FAISS **35.00%** (**+10.00 pp**, 95% CI **[+3.33, +18.33]**; `knowledge-update` 30% vs 10%, `multi-session` 30% vs 20%, `single-session-assistant` 100% vs 80%, `single-session-user` 90% vs 80%, `temporal-reasoning` 20% vs 20%).
 - **Wide context (`top_k=10`):** **56.67% vs 56.67%** (`0.00 pp`, 95% CI `[-8.33, +8.33]`; `knowledge-update` 70% vs 60%): when 10 turns fit in context, the reader LLM absorbs lower-ranked FAISS hits, whereas under a `top_k=3` budget the ranking lead translates directly into QA accuracy. (`single-session-preference` scored 0% on both sides under the strict factual YES/NO judge because LongMemEval preference references are rubric descriptions.)
 
-**Second embedding model check (`BAAI/bge-small-en-v1.5`, 384-dim, `n=60` pilot, zero LLM, `21bd383`):**
-- **ALL:** NDCG@10 **62.4 vs 56.8** (**+5.60**, bootstrap 95% CI `[-0.35, +11.45]`, 10,000 resamples, `seed=42`); `T_R@3` **64.1% vs 52.7%** (+11.4%), `T_R@5` **73.2% vs 62.2%** (+11.0%), `T_R@10` **81.6% vs 74.4%** (+7.2%).
-- Per category (NDCG@10, Microscope vs FAISS): `knowledge-update` **78.0 vs 64.8** (+13.2), `single-session-user` **70.5 vs 48.3** (+22.2), `temporal-reasoning` **60.6 vs 49.1** (+11.5), `multi-session` 46.4 vs 46.5 (-0.1), `single-session-assistant` 58.2 vs 58.9 (-0.7), `single-session-preference` 60.7 vs **73.2** (-12.5). Small-sample CI slightly touches zero and `single-session-preference` trails FAISS, while the overall magnitude aligns with the `all-MiniLM-L6-v2` full-set **+5.97** delta.
+**Second embedding model check (`BAAI/bge-small-en-v1.5`, 384-dim, `n=60` pilot, zero LLM, `7e90927`):**
+- **ALL:** NDCG@10 **64.1 vs 56.8** (**+7.27**, bootstrap 95% CI **[+1.49, +12.95]**, 10,000 resamples, `seed=42`); `T_R@3` **65.7% vs 52.7%** (+13.0%), `T_R@5` **74.9% vs 62.2%** (+12.7%), `T_R@10` **83.3% vs 74.4%** (+8.9%).
+- Per category (NDCG@10, Microscope vs FAISS): `knowledge-update` **78.0 vs 64.8** (+13.2), `single-session-user` **70.5 vs 48.3** (+22.2), `temporal-reasoning` **60.6 vs 49.1** (+11.5), `multi-session` 46.4 vs 46.5 (-0.1), `single-session-assistant` 58.2 vs 58.9 (-0.7), `single-session-preference` 70.7 vs **73.2** (-2.5, `T_R@3` **76.7%** vs 70.0%). Pre-fix `21bd383` scored **62.4 vs 56.8** (`+5.60`, CI `[-0.35, +11.45]`) before `7e90927` fixed `should_abstain` dropping paraphrase hits.
 
 
 ---

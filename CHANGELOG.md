@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-20
+
+### Fixed
+
+- **Paraphrase abstention over-filtering (`7e90927`)** (`src/retrieval.rs`): `should_abstain` now honors `MICROSCOPE_ABSTAIN_SIM` (`threshold`) and strong lexical evidence (`max_lexical >= 0.65`) instead of discarding cross-vocabulary paraphrases with high semantic similarity (`bge-small` `32260d93`: 0 hits → rank #1).
+
+### Added
+
+- **End-to-end LLM QA harness (`scripts/eval_longmemeval/eval_qa_llm.py`)**: paired reader + judge evaluation (`subq/subq-savant-latest`, `n=60` stratified, `seed=42`): `top_k=3` **45.00% vs 35.00%** (**+10.00 pp**, 95% CI **[+3.33, +18.33]**); `top_k=10` **56.67% vs 56.67%** (`0.00 pp`).
+- **Second embedding model cross-check (`BAAI/bge-small-en-v1.5`, `n=60` pilot)**: **64.1 vs 56.8** (**+7.27**, 95% CI **[+1.49, +12.95]**, `T_R@3` **65.7% vs 52.7%**, `T_R@10` **83.3% vs 74.4%**).
+
 ## [2.1.0] - 2026-12-19
 
 ### Added
@@ -618,6 +629,7 @@ change stated honestly below.
 - 9 cognitive memory layers
 - GitHub Actions CI/CD pipeline
 
-[Unreleased]: https://github.com/silentnoisehun/microscope-memory/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/silentnoisehun/microscope-memory/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/silentnoisehun/microscope-memory/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/silentnoisehun/microscope-memory/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/silentnoisehun/microscope-memory/compare/v1.4.9...v2.0.0

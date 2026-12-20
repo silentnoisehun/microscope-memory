@@ -370,36 +370,41 @@ impl EpisodeStore {
     }
 
     /// Aggregate the 21D state from all active episodes.
-    /// Each episode contributes its decayed 21D vector, weighted by
-    /// intensity and gate pass status (failed episodes contribute less).
+    ///
+    /// Each episode contributes its decayed 21D vector. The vector
+    /// already encodes intensity: `PadState::to_21d` builds components
+    /// from pleasure/arousal/dominance products, and `decayed_21d`
+    /// scales them by the time-decay factor. Multiplying by
+    /// `decayed_intensity` again (the old code) therefore applied
+    /// intensity twice and, together with the mean over active
+    /// episodes, shrank a live state to ~0.03 max component — too
+    /// small for the recall bias to move anything.
+    ///
+    /// The aggregate is now the gate-weighted mean: gate-passed
+    /// episodes count fully, gate-failed ones at 30% in the numerator
+    /// while still counting as one episode in the denominator, so a
+    /// suspicious episode also dilutes the absolute magnitude.
+    /// Identical active episodes aggregate to their own decayed
+    /// vector regardless of count.
     pub fn aggregate_21d(&self) -> [f32; 21] {
         let mut result = [0.0f32; 21];
-        let mut total_weight = 0.0f32;
+        let mut active = 0usize;
 
         for episode in &self.episodes {
             if !episode.is_active() {
                 continue;
             }
-
-            let intensity = episode.decayed_intensity() as f32;
-            // Gate-passed episodes contribute fully.
-            // Gate-failed episodes contribute at 30% (suspicious emotion).
+            active += 1;
             let gate_weight = if episode.gate_passed { 1.0 } else { 0.3 };
-            let weight = intensity * gate_weight;
-
             let decayed = episode.decayed_21d();
             for (i, &v) in decayed.iter().enumerate() {
-                result[i] += v * weight;
+                result[i] += v * gate_weight;
             }
-            total_weight += weight;
         }
 
-        if total_weight > 1e-6 {
-            // Normalize by episode count (not weight) so failed episodes
-            // contribute less in absolute magnitude
-            let n = self.episodes.iter().filter(|e| e.is_active()).count() as f32;
+        if active > 0 {
             for v in &mut result {
-                *v /= n;
+                *v /= active as f32;
             }
         }
 
@@ -914,6 +919,98 @@ mod tests {
             sum < 0.5,
             "failed episode should contribute weakly, got sum={sum}"
         );
+    }
+
+    #[test]
+    fn aggregate_single_passed_episode_equals_its_decayed_vector() {
+        // No double intensity dilution: one gate-passed active episode
+        // aggregates to exactly its own decayed 21D vector.
+        let mut store = EpisodeStore::new();
+        let gate_config = GateConfig::default();
+        let ep = EmotionalEpisode::new(
+            1,
+            100,
+            PadState::new(0.8, 0.7, 0.6),
+            "milestone completed",
+            0.90,
+            true,
+            vec![],
+            &gate_config,
+        );
+        assert!(ep.gate_passed);
+        let expected = ep.decayed_21d();
+        store.add(ep);
+        let agg = store.aggregate_21d();
+        for i in 0..21 {
+            assert!(
+                (agg[i] - expected[i]).abs() < 1e-6,
+                "dim {i}: agg {} != decayed {}",
+                agg[i],
+                expected[i]
+            );
+        }
+    }
+
+    #[test]
+    fn aggregate_identical_episodes_is_count_invariant() {
+        // The mean must not shrink as identical episodes accumulate.
+        let gate_config = GateConfig::default();
+        let make = |id: u64| {
+            EmotionalEpisode::new(
+                id,
+                100 + id,
+                PadState::new(0.8, 0.7, 0.6),
+                "milestone completed",
+                0.90,
+                true,
+                vec![],
+                &gate_config,
+            )
+        };
+        let mut one = EpisodeStore::new();
+        one.add(make(1));
+        let mut many = EpisodeStore::new();
+        for id in 1..=50 {
+            many.add(make(id));
+        }
+        let a = one.aggregate_21d();
+        let b = many.aggregate_21d();
+        for i in 0..21 {
+            assert!((a[i] - b[i]).abs() < 1e-6, "dim {i}: {a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn aggregate_failed_episode_is_thirty_percent_of_decayed() {
+        let mut store = EpisodeStore::new();
+        let gate_config = GateConfig::default();
+        let ce = vec![CounterevidenceLink {
+            evidence_id: 998,
+            weakening: 0.90,
+            contradicts: "strong refutation".into(),
+        }];
+        let ep = EmotionalEpisode::new(
+            1,
+            100,
+            PadState::new(0.8, 0.7, 0.6),
+            "weak emotional claim",
+            0.30,
+            false,
+            ce,
+            &gate_config,
+        );
+        assert!(!ep.gate_passed);
+        let expected = ep.decayed_21d();
+        store.add(ep);
+        let agg = store.aggregate_21d();
+        for i in 0..21 {
+            assert!(
+                (agg[i] - expected[i] * 0.3).abs() < 1e-6,
+                "dim {i}: agg {} != 0.3 * {}",
+                agg[i],
+                expected[i]
+            );
+        }
     }
 
     // ── PAD → Emotion Calibration Tests ──────────────

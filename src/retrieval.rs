@@ -2168,15 +2168,11 @@ fn should_abstain(
             "[abstain] query={query:?} unknown={unknown} sim={sim:.3} max_lex={max_lexical:.3} threshold={threshold:.3}"
         );
     }
-    // Measured on the diagnostic run: best-similarity is inflated for
-    // every question about a named person (0.65-0.71, known and
-    // unknown alike) and lexical coverage saturates on the name, so
-    // neither separates a stored attribute from a never-stored one.
-    // The unknown content word does. Its cost is a paraphrase whose
-    // synonym is in no topic group; the groups above are the
-    // mitigation, and `MICROSCOPE_ABSTAIN_SIM=0` disables the gate.
-    let _ = threshold;
-    if unknown && !known_content {
+    // Respect the configured similarity threshold (`MICROSCOPE_ABSTAIN_SIM`,
+    // default 0.48) and strong lexical evidence so semantic paraphrases
+    // (e.g. "show or movie" matching "stand-up comedy specials on Netflix")
+    // are not wiped out to zero results.
+    if unknown && !known_content && sim < threshold && max_lexical < 0.65 {
         return true;
     }
     sim < 0.25 && max_lexical < 0.34 && best_similarity.is_some()
@@ -3261,6 +3257,20 @@ mod tests {
             &hits,
             Some(0.55),
             0.50
+        ));
+        // Cross-vocabulary semantic paraphrase with strong similarity
+        // (regression from bge-small 32260d93, sim=0.563, max_lex=0.586):
+        // must NOT wipe out the #1 semantic hit.
+        let para_hits = vec![hit(
+            0.72,
+            0,
+            "As an aspiring stand-up comedian, can you recommend stand-up comedy specials on Netflix?",
+        )];
+        assert!(!should_abstain(
+            "Can you recommend a show or movie for me to watch tonight?",
+            &para_hits,
+            Some(0.563),
+            0.586
         ));
     }
 

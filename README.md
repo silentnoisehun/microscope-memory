@@ -454,6 +454,8 @@ read and append memory, so protect the socket path like the memory files.
 
 ### MCP (Model Context Protocol)
 
+mcp-name: io.github.silentnoisehun/microscope-memory
+
 Microscope Memory ships with a native MCP server built on the [`rmcp`](https://docs.rs/rmcp)
 crate. Two transports are available:
 

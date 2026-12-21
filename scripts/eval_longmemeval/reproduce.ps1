@@ -11,6 +11,10 @@
 # Environment:
 #   BIN      path to the binary (default: the released asset)
 #   WORKERS  parallel questions (default 4)
+# The binary download is pinned to the v2.1.0 release: that is the
+# artifact the published table (published_results.json) was measured
+# with. releases/latest is a newer release that has not been
+# re-measured on this benchmark, so it must not be substituted here.
 param([switch]$Full)
 
 $ErrorActionPreference = "Stop"
@@ -62,9 +66,9 @@ pip install -q faiss-cpu sentence-transformers numpy
 # 3. Binary
 if (-not (Test-Path $Bin)) {
     Write-Host "[3/5] Downloading the released binary..." -ForegroundColor Yellow
-    $url = "https://github.com/silentnoisehun/microscope-memory/releases/latest/download/microscope-mem.exe"
+    $url = "https://github.com/silentnoisehun/microscope-memory/releases/download/v2.1.0/microscope-mem.exe"
     Invoke-WebRequest -Uri $url -OutFile "microscope-mem.exe"
-    $sumsUrl = "https://github.com/silentnoisehun/microscope-memory/releases/latest/download/SHA256SUMS.txt"
+    $sumsUrl = "https://github.com/silentnoisehun/microscope-memory/releases/download/v2.1.0/SHA256SUMS.txt"
     try {
         Invoke-WebRequest -Uri $sumsUrl -OutFile "SHA256SUMS.txt" -ErrorAction Stop
         $expectedLine = (Get-Content "SHA256SUMS.txt" | Where-Object { $_ -match "microscope-mem.exe" } | Select-Object -First 1)

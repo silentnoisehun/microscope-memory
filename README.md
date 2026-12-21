@@ -17,40 +17,18 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 [![Linux Download](https://img.shields.io/badge/Linux-x86__64-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/silentnoisehun/microscope-memory/releases/latest)
 [![WASM Download](https://img.shields.io/badge/WASM-web--pkg-654FF0?style=for-the-badge&logo=webassembly)](https://github.com/silentnoisehun/microscope-memory/releases/latest)
 
+> **Current release: v2.1.1** (GitHub Release and crates.io, 2026-12-21).
+> The LongMemEval-S table below was measured on commit `21bd383`
+> (2026-12-19) and shipped in v2.1.0; it has **not** been re-run for
+> v2.1.1, so no v2.1.1 benchmark number is claimed. The one-click
+> reproduction is pinned to the v2.1.0 release binary for exactly that
+> reason (see [One-click Reproduce](#one-click-reproduce)).
+
 ---
 
 ## 🏆 Retrieval Benchmark
 
-**LongMemEval-S · v2.0.0 · 500 questions (`n=470` non-abstention) · zero LLM · `all-MiniLM-L6-v2`**
-
-| Category | Microscope v2.0.0 NDCG@10 | FAISS NDCG@10 | Δ NDCG@10 | T_R@10 (Microscope vs FAISS) |
-|---|---:|---:|---:|---:|
-| **ALL** | **53.7** | 52.2 | +1.5 | **77.1%** vs 72.7% (+4.4%) |
-| knowledge-update | **58.9** | 55.3 | +3.6 | **91.2%** vs 84.3% (+6.9%) |
-| multi-session | 44.2 | 44.2 | +0.0 | **63.9%** vs 60.8% (+3.1%) |
-| single-session-assistant | **76.7** | 71.1 | +5.6 | 96.4% vs **98.2%** (-1.8%) |
-| single-session-preference | 42.3 | **52.7** | -10.3 | 66.7% vs 66.7% (+0.0%) |
-| single-session-user | **72.4** | 65.4 | +7.0 | **96.9%** vs 89.8% (+7.0%) |
-| temporal-reasoning | 42.8 | **43.0** | -0.2 | **65.7%** vs 59.1% (+6.6%) |
-
-> Zero LLM calls. Same `all-MiniLM-L6-v2` embeddings on both sides. Bold marks the leader in each comparison. The numbers are generated from the same run that writes [`scripts/eval_longmemeval/published_results.json`](scripts/eval_longmemeval/published_results.json), so the table and the reproduction check cannot drift apart. One click to reproduce, with the dataset and the binary hash-verified and the result checked: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md) · [Reproducible harness](#one-click-reproduce)
-
-> **Version note (2026-12-19).** The table above was measured on
-> Microscope Memory v2.0.0 (2026-12-01, commit `0a2dbb2`), where the paired
-> difference against FAISS was **+1.49 points** with bootstrap 95% CI
-> **[-0.35, +3.29]** (10,000 resamples, seed 42, n=470 — the interval includes
-> zero). After the December 11–18 changes, a re-run on 2026-12-18 scored
-> NDCG@10 **49.2 vs FAISS 52.2** (paired difference **-3.02 points**,
-> bootstrap 95% CI **[-5.34, -0.71]**). A 60-question ablation isolated that
-> regression to `apply_update_temporal_promotion` firing on every
-> `!historical_query`; gating it on explicit present-state markers (`most`,
-> `jelenleg`, `még`, `now`, `currently`, `still` — commit `21bd383`,
-> 2026-12-19) restored and surpassed the baseline on the full 500-question
-> set: **NDCG@10 58.16 vs FAISS 52.20 (+5.97 points, 95% CI [+4.11, +7.81],
-> T_R@10 79.8% vs 72.7%)**, ahead in all 6 categories. All three versioned
-> measurements are kept below rather than silently overwriting history.
-
-**LongMemEval-S · `21bd383` (2026-12-19) · 500 questions (`n=470` non-abstention) · zero LLM · `all-MiniLM-L6-v2`**
+**LongMemEval-S · `21bd383` (2026-12-19), shipped in v2.1.0 · 500 questions (`n=470` non-abstention) · zero LLM · `all-MiniLM-L6-v2`**
 
 | Category | `n` | Microscope `21bd383` NDCG@10 | FAISS NDCG@10 | Δ NDCG@10 | T_R@10 (`21bd383` vs FAISS) |
 |---|---:|---:|---:|---:|---:|
@@ -62,7 +40,36 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 | single-session-user | 64 | **73.70** | 65.38 | **+8.32** | **96.9%** vs 89.8% (+7.0%) |
 | temporal-reasoning | 127 | **50.45** | 42.97 | **+7.48** | **69.4%** vs 59.1% (+10.3%) |
 
-**The 60-question pilot** (the first ten questions per category of the same file — the default of the one-click script) is the same measurement on a subset: **NDCG@10 53.1 vs FAISS 51.4 (+1.7)**, turn recall@10 **77.8%** vs 72.2% (+5.6%).
+> Zero LLM calls. Same `all-MiniLM-L6-v2` embeddings on both sides. Bold
+> marks the leader in each comparison. This is the one canonical
+> full-set table; the same numbers live in
+> [`scripts/eval_longmemeval/published_results.json`](scripts/eval_longmemeval/published_results.json)
+> (`"version": "v2.1.0"`), and the reproduction check compares a fresh
+> run against that file, so the table and the check cannot drift apart.
+> One click to reproduce, with the dataset and the pinned v2.1.0 binary
+> hash-verified and the result checked:
+> [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md) ·
+> [Reproducible harness](#one-click-reproduce)
+
+**60-question pilot** (the first ten questions per category of the same
+file — the default of the one-click script, `pilot_60` in
+`published_results.json`): **NDCG@10 58.02 vs FAISS 51.41 (+6.61)**,
+turn recall@10 **81.22%** vs 72.19% (+9.03%).
+
+> **Version history (kept, not overwritten).** v2.0.0 (2026-12-01,
+> commit `0a2dbb2`) scored NDCG@10 **53.68 vs FAISS 52.20** on the same
+> set (paired difference **+1.49 points**, bootstrap 95% CI
+> **[-0.35, +3.29]**, 10,000 resamples, seed 42, n=470 — the interval
+> includes zero). After the December 11–18 changes, a re-run on
+> 2026-12-18 scored **49.2 vs 52.2** (paired difference **-3.02
+> points**, 95% CI **[-5.34, -0.71]**). A 60-question ablation isolated
+> that regression to `apply_update_temporal_promotion` firing on every
+> `!historical_query`; gating it on explicit present-state markers
+> (`most`, `jelenleg`, `még`, `now`, `currently`, `still` — commit
+> `21bd383`, 2026-12-19) produced the table above: **58.16 vs 52.20
+> (+5.97 points, 95% CI [+4.11, +7.81], T_R@10 79.8% vs 72.7%)**,
+> ahead in all 6 categories. The historical per-category tables are in
+> [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md), not repeated here.
 
 **End-to-end LLM QA check (`scripts/eval_longmemeval/eval_qa_llm.py`, `subq/subq-savant-latest`, `n=60` pilot sample, `seed=42`, `21bd383`, same reader + judge):**
 - **Tight context (`top_k=3`):** Microscope `21bd383` **45.00%** vs FAISS **35.00%** (**+10.00 pp**, 95% CI **[+3.33, +18.33]**; `knowledge-update` 30% vs 10%, `multi-session` 30% vs 20%, `single-session-assistant` 100% vs 80%, `single-session-user` 90% vs 80%, `temporal-reasoning` 20% vs 20%). Note: directional `n=60` pilot check (`seed=42`), not a held-out full-set run.
@@ -87,7 +94,7 @@ Microscope is now used daily as the long-term memory of a companion agent, not o
 - **Spine state bus** (`src/spine_bus.rs`, `docs/SPINE_FORMATS.md`): a shared binary state capsule (tick, recall/store counters, Hebbian state, dream text) with Cryo freeze/thaw, wired into MCP/HTTP paths.
 - **Code graph** (`src/code_graph.rs`): callers/callees, module dependencies and cycle detection over the Rust codebase, exposed via CLI/MCP, in addition to code memory.
 - **Companions** (`src/companions.rs`, `docs/COMPANIONS.md`): file-based companion registration, heartbeat and direct messages, with stated limits (polling, max 8; concurrent writes serialised via `FileLock` in `update_ledger`).
-- **WaveField / AwareGraph / genome signing / enforcement** (`src/wavefield.rs`, `src/aware_graph.rs`, `src/genome_sign.rs`, `src/enforcement.rs`): the 11-channel `WaveField` now ticks on every `dream_consolidate` cycle and feeds `AwareGraph::route_consolidation_cycle` (`HehConsensus` + `PsiRouter`); MCP `memory_status` reports live field state and audit signature status; Ed25519 audit signing supports opt-in fail-closed mode via `MICROSCOPE_REQUIRE_SIGNED_AUDIT=1`; and `enforcement` now gates MCP `memory_dream`/`memory_consolidate`/`memory_rebuild` and bridge `/dream`/`/consolidate` in addition to daily store paths.
+- **WaveField / AwareGraph / genome signing / enforcement** (`src/wavefield.rs`, `src/aware_graph.rs`, `src/genome_sign.rs`, `src/enforcement.rs`): the 11-channel `WaveField` now ticks on every `dream_consolidate` cycle and feeds `AwareGraph::route_consolidation_cycle` (`HehConsensus` — the internal weighted-horizon consensus type in `src/aware_graph.rs`, not a Hebbian module — plus `PsiRouter`); MCP `memory_status` reports live field state and audit signature status; Ed25519 audit signing supports opt-in fail-closed mode via `MICROSCOPE_REQUIRE_SIGNED_AUDIT=1`; and `enforcement` now gates MCP `memory_dream`/`memory_consolidate`/`memory_rebuild` and bridge `/dream`/`/consolidate` in addition to daily store paths.
 - **Agent loop** (`LOOP.md`, `AUTO_STORE.md`, `loop.sh`, `docs/MUSE_HOOKS.md`): recall at turn start, durable store at turn end, deterministic auto-store filtering, pre/post-tool hooks for Claude Code/Codex/Goose and a shell-level approximation for other agents.
 
 ### Retrieval tuning, 2026-12-11 (measured, reversible)
@@ -121,7 +128,7 @@ Known weaknesses from the same probe, kept visible: displayed distances were mat
 
 ### Tests
 
-`cargo test --lib`: **669 passed, 0 failed, 1 ignored** on the 2026-12-19 Windows gatekeeper run, plus **35 integration tests** passed. Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes.
+`cargo test --lib --features embeddings`: **687 passed, 0 failed, 1 ignored** on the 2026-12-21 gatekeeper run, plus **35 integration tests** in `tests/integration.rs`. CI additionally runs 18 named integration test binaries in total (including `integration` itself; the list is in `.github/workflows/ci.yml`). Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes. This is the one canonical test count; other sections link back here instead of repeating it.
 
 ### December 18, 2026 — Claim-level revocation, per-claim provenance, atomic archetypes
 
@@ -135,9 +142,9 @@ Memories in Microscope are atomic units — one atom, one claim. The December 18
 
 - **Archetype detection wired into dream consolidation** (`src/dream.rs`, `src/archetype.rs`): detection now runs as a step of `dream_consolidate` — the path the nightly dream cycle, MCP `memory_dream`, the bridge and inner life all call — never during recall. Three gates together: seed energy at least 2.0 (the stronger of the resonance field and this instance's own repeated Hebbian co-activations, so a lone instance can still crystallise patterns), at least 3 member blocks, and every member activated at least twice (`CONSOLIDATION_MIN_ACTIVATIONS = 2`). One activation is an incident, not a pattern, so no archetype is born from a single similarity. The manual `emerge` path stays looser (1 activation) because a human starts it deliberately. Detection is idempotent: an already-covered region is strengthened, not re-born, so repeated cycles do not duplicate archetypes. The number of archetypes born is reported in the cycle result (CLI, MCP and bridge output).
 
-- **Tests**: `cargo test --lib` — **669 passed, 0 failed, 1 ignored** (2026-12-19 Windows gatekeeper run), plus **35 passed** in `cargo test --test integration`, including new tests for both revocation error directions (over-retention and over-redaction), consolidation supporter recording, archetype/crystal propagation, and the detection threshold (below threshold no archetype is born; above it one is born with provenance, stays one after repeated cycles, and disappears when all supporters are revoked). Recall top-8 on five fixed questions was unchanged before/after each step.
+- **Tests** (counts in [Tests](#tests) above): including new tests for both revocation error directions (over-retention and over-redaction), consolidation supporter recording, archetype/crystal propagation, and the detection threshold (below threshold no archetype is born; above it one is born with provenance, stays one after repeated cycles, and disappears when all supporters are revoked). Recall top-8 on five fixed questions was unchanged before/after each step.
 
-- **LongMemEval-S**: the published table above (NDCG@10 53.68 vs FAISS 52.20, n=470 non-abstention, same `all-MiniLM-L6-v2` embeddings, zero LLM calls) remains a point estimate from a single run. A paired bootstrap confidence interval over the 470 questions is being measured now (per-question NDCG@10 scoring added to `scripts/eval_longmemeval/score.py`); no interval is claimed until that measurement finishes, and it will be reported either way, including if it contains zero.
+- **LongMemEval-S**: see the one canonical table at the top of this README (NDCG@10 58.16 vs FAISS 52.20, n=470 non-abstention, paired bootstrap 95% CI [+4.11, +7.81]). The older 53.68 v2.0.0 point estimate and its interval are kept in the version-history note there, not repeated here.
 
 Limits, stated plainly:
 
@@ -170,7 +177,7 @@ Note on measurement scope: the LongMemEval-S retrieval benchmark above isolates 
 | Depths / Layers | 9 (D0–D8) / 12 |
 | Binary size | about 16 MB (local Linux release build, 2026-12-12; platform builds in Releases) |
 | WASM bundle | 151.6 KB |
-| Tests | 669 library tests + 35 integration tests (2026-12-19; plus 16 other CI test binaries) |
+| Tests | 687 library tests + 35 integration tests (2026-12-21; CI runs 18 named integration test binaries in total, see `.github/workflows/ci.yml`) |
 
 ### Block Distribution (demo corpus)
 
@@ -345,15 +352,15 @@ git clone https://github.com/silentnoisehun/microscope-memory; cd microscope-mem
 .\scripts\eval_longmemeval\reproduce.ps1
 ```
 
-Downloads the dataset + the released binary, runs engine + FAISS, prints the score table. Full 500q: add `--full` / `-Full`.
+Downloads the dataset + the pinned v2.1.0 release binary, runs engine + FAISS, prints the score table. Full 500q: add `--full` / `-Full`.
 
 **The run is checked, not just printed.** The script
 
 1. verifies the dataset against its published SHA-256 (`d6f21ea9…`) — a different dataset means a different measurement, so the check is fatal;
-2. verifies the downloaded binary against the release's `SHA256SUMS` — so you know you are running the artifact this table was measured with;
+2. verifies the downloaded binary against that release's `SHA256SUMS` — the download is **pinned to the v2.1.0 release**, the artifact the published table was measured with, not to `releases/latest` (currently v2.1.1, which has not been re-measured on this benchmark);
 3. compares the fresh run with the published table in [`scripts/eval_longmemeval/published_results.json`](scripts/eval_longmemeval/published_results.json) and ends with **`REPRODUCED`** or **`MISMATCH`** (and a non-zero exit code).
 
-The 60-question pilot is the first ten questions per category of the same 500-question file, so the pilot and the full run are two views of one measurement — the pilot numbers are the full-run numbers restricted to those sixty questions. See [`scripts/eval_longmemeval/README.md`](scripts/eval_longmemeval/README.md) for the manual step-by-step.
+The 60-question pilot is the first ten questions per category of the same 500-question file, so the pilot and the full run are two views of one measurement — the pilot numbers (`pilot_60` in `published_results.json`: NDCG@10 58.02 vs FAISS 51.41) are the full-run numbers restricted to those sixty questions. See [`scripts/eval_longmemeval/README.md`](scripts/eval_longmemeval/README.md) for the manual step-by-step.
 
 ### Retrieval quality: LongMemEval-S, 60-question pilot
 
@@ -465,15 +472,19 @@ crate. Two transports are available:
 | **Streamable HTTP** (remote) | `microscope-mem mcp-http` | `--features mcp_http` | Multi-client, online agents |
 
 The stdio server implements the full JSON-RPC 2.0 framing by hand (protocol
-version `2024-11-05`) with 47 tools covering store, recall, spatial look,
+version `2024-11-05`) with 59 tools covering store, recall, spatial look,
 MQL query, session log, Hebbian learning, emotional field, dream
-consolidation, and more.
+consolidation, and more. In read-only (public demo) mode the 14
+write/mutating tools are hidden from `tools/list` and rejected by
+`tools/call`, so 45 tools are visible there.
 
 The Streamable HTTP server uses `rmcp`'s `StreamableHttpService` and speaks
 protocol version `2026-07-28` (compatible with `2025-11-25` and `2024-11-05`).
-It exposes the core tools — `memory_status`, `memory_store`, `memory_recall`,
-`memory_find`, `memory_look`, `memory_mql_query`, `memory_session_log`,
-`memory_ping`, `memory_build`, and `memory_speak` (text-to-speech via system SAPI).
+It exposes a 10-tool core subset — `memory_status`, `memory_store`,
+`memory_recall`, `memory_find`, `memory_look`, `memory_mql_query`,
+`memory_session_log`, `memory_ping`, `memory_build`, and `memory_speak`
+(text-to-speech via system SAPI). The full 59-tool surface is stdio-only;
+the two transports intentionally do not expose the same tool list.
 
 #### Security
 
@@ -506,9 +517,6 @@ It exposes the core tools — `memory_status`, `memory_store`, `memory_recall`,
 cargo build --release --features mcp_http
 ./target/release/microscope-mem mcp-http --host 127.0.0.1 --port 8080
 
-# With API key (set in config.toml under [server])
-curl -H "x-api-key: your-key" http://localhost:8080/mcp
-
 # MCP client .mcp.json (Streamable HTTP)
 # For Cursor, Claude Code, etc.:
 ```
@@ -529,14 +537,33 @@ curl -H "x-api-key: your-key" http://localhost:8080/mcp
 
 ### REST API (Spine Bridge)
 
-```bash
-# Start the HTTP bridge
-microscope-mem --serve-http --port 8080
+This is the one canonical REST description; the AI Agent Integration
+section below links back here instead of repeating it. (`serve` is the
+3D-viewer server, not the REST bridge.)
 
-# API endpoints
-curl http://localhost:8080/recall?query=hello
-curl -X POST http://localhost:8080/store -d '{"text":"hello","layer":"session"}'
+```bash
+# Start the REST bridge (default 127.0.0.1:6060; a non-loopback host
+# requires [server] api_key in config.toml)
+microscope-mem bridge --host 127.0.0.1 --port 6060
+
+# Recall (GET, q + k query parameters)
+curl "http://localhost:6060/v1/recall?q=hello&k=3"
+
+# Store (POST /v1/remember)
+curl -X POST http://localhost:6060/v1/remember \
+  -H "Content-Type: application/json" \
+  -d '{"text":"hello","layer":"long_term","importance":5}'
+
+# Health / stats and the OpenAPI spec
+curl http://localhost:6060/v1/status
+curl http://localhost:6060/openapi.json
 ```
+
+Legacy unversioned routes (`GET /recall`, `POST /remember`,
+`GET /status`, plus `/find`, `/look`, `/mql`, `/build`, `/session_log`,
+`/consolidate`, `/dream`) are still supported but deprecated; new
+clients should use the `/v1/...` routes. There is no `POST /recall`,
+`POST /store`, or `GET /health` route.
 
 ### WASM API
 
@@ -554,7 +581,7 @@ const results = mem.recall("quantum computing", 5);
 
 ### Unit Tests
 ```bash
-cargo test            # Library tests (669 lib, 2026-12-19) + integration (35) & 16 other CI suites
+cargo test            # Library tests (687 lib with --features embeddings, 2026-12-21) + integration (35); CI runs 18 named integration test binaries in total (see .github/workflows/ci.yml)
 cargo test --lib      # Library tests only
 cargo test --test integration
 ```
@@ -585,8 +612,6 @@ Microscope Memory is an open-source project exploring the intersection of **high
 ### Contact & Links
 - **ORCID**: [0009-0003-3986-6039](https://orcid.org/0009-0003-3986-6039)
 - **Sponsor**: [github.com/sponsors/silentnoisehun](https://github.com/sponsors/silentnoisehun)
-
----
 
 ---
 
@@ -648,36 +673,22 @@ Or configure manually in your agent's `hooks.json`:
 
 ### 2. Model Context Protocol (MCP) Server
 
-Microscope Memory includes a native MCP server for platforms supporting Model Context Protocol:
+See [MCP (Model Context Protocol)](#mcp-model-context-protocol) above
+for the one canonical description: 59 tools over stdio (45 visible in
+read-only mode), a 10-tool core subset over Streamable HTTP. The only
+addition here is the ready-to-use client configuration printer:
 
 ```bash
-# Start MCP server via stdio
-microscope-mem mcp
-
-# Print ready-to-use client configurations
 microscope-mem config claude
 microscope-mem config cursor
 microscope-mem config generic
 ```
 
-Available MCP tools:
-- `memory_recall` — Hierarchical recall across memory depths (D0–D8).
-- `memory_find` — Phrase and keyword lookup across indexed blocks.
-- `memory_auto_context` — Compact operational session context.
-- `memory_timeline` — Chronological memory stream inspection.
-- `memory_doctor` — Autonomous integrity verification and self-healing.
-
 ### 3. REST API Bridge
 
-Run the embedded HTTP API server:
-
-```bash
-microscope-mem serve --host 127.0.0.1 --port 8080
-```
-
-- `POST /recall` — Query memory with automatic semantic ranking and supersession filtering.
-- `POST /store` — Append memory block with explicit layer and importance level.
-- `GET /health` — Check server status, index block count, and active configuration.
+See [REST API (Spine Bridge)](#rest-api-spine-bridge) above:
+`microscope-mem bridge --host 127.0.0.1 --port 6060`, then
+`GET /v1/recall?q=...&k=3`, `POST /v1/remember`, `GET /v1/status`.
 
 ---
 

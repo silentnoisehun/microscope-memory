@@ -9,6 +9,11 @@
 # the published table.  A mismatch ends with a non-zero exit code, so
 # "reproducible" is a checkable statement and not a promise.
 #
+# The binary download is pinned to the v2.1.0 release: that is the
+# artifact the published table (published_results.json) was measured
+# with. releases/latest is a newer release that has not been
+# re-measured on this benchmark, so it must not be substituted here.
+#
 # Environment:
 #   BIN      path to the binary (default: the released asset)
 #   WORKERS  parallel questions (default 4)
@@ -68,9 +73,9 @@ if [ ! -f "$BIN" ]; then
   OS="$(uname -s)"
   if [[ "$OS" == "Linux" ]]; then
     curl -fsSL -o microscope-mem \
-      https://github.com/silentnoisehun/microscope-memory/releases/latest/download/microscope-mem-linux-x86_64
+      https://github.com/silentnoisehun/microscope-memory/releases/download/v2.1.0/microscope-mem-linux-x86_64
     chmod +x microscope-mem
-    SUMS_URL="https://github.com/silentnoisehun/microscope-memory/releases/latest/download/SHA256SUMS-linux.txt"
+    SUMS_URL="https://github.com/silentnoisehun/microscope-memory/releases/download/v2.1.0/SHA256SUMS-linux.txt"
   elif [[ "$OS" == "Darwin" ]]; then
     echo "macOS binary not yet published — building from source..."
     cargo build --release --locked --features embeddings --bin microscope-mem

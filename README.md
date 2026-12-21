@@ -11,6 +11,7 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 [![Rust](https://img.shields.io/badge/Rust-1.91%2B-d74032?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 [![MCP Server](https://img.shields.io/badge/MCP-Server-orange?style=for-the-badge)](https://modelcontextprotocol.io)
+[![silentnoisehun/microscope-memory MCP server](https://glama.ai/mcp/servers/silentnoisehun/microscope-memory/badges/score.svg)](https://glama.ai/mcp/servers/silentnoisehun/microscope-memory)
 [![ORCID](https://img.shields.io/badge/ORCID-0009--0003--3986--6039-60BE52?style=for-the-badge&logo=orcid)](https://orcid.org/0009-0003-3986-6039)
 [![Release](https://img.shields.io/github/v/release/silentnoisehun/microscope-memory?style=for-the-badge&color=blue)](https://github.com/silentnoisehun/microscope-memory/releases)
 [![Windows Download](https://img.shields.io/badge/Windows-microscope--mem.exe-0078D6?style=for-the-badge&logo=windows)](https://github.com/silentnoisehun/microscope-memory/releases/latest)

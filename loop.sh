@@ -188,7 +188,18 @@ case "$cmd" in
     shift
     # auto-context snapshot for turn start (compact)
     if "$BIN" auto-context --compact "$@"; then rc=0; "$BIN" state-bus tick --recall --quiet >&2 || true; else rc=$?; fi
+    if [ "$rc" -eq 0 ]; then
+      echo "— Érzés-sík (nem tény) —"
+      "$BIN" feeling list 5 || true
+    fi
     exit "$rc"
+    ;;
+  feeling)
+    shift
+    # feeling {store|recall|list|correct|cryo|status} — érzés-sík a
+    # szavak mellett. Beszélgetés után: feeling store --anchor ...
+    # --feeling ... --color ... --mood ... (szabály: feeling status)
+    exec "$BIN" feeling "$@"
     ;;
   dream)
     shift

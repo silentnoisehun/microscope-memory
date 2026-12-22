@@ -6155,6 +6155,142 @@ async fn async_main() {
                 }
             }
         }
+        Cmd::Feeling { action } => {
+            use microscope_memory::cli::{FeelingAction, FeelingCryoAction};
+            use microscope_memory::feeling as fl;
+            let layers = Path::new(&config.paths.layers_dir);
+            let output = Path::new(&config.paths.output_dir);
+            let today = microscope_memory::reverie::today_date();
+            match action {
+                FeelingAction::Store {
+                    anchor,
+                    feeling,
+                    color,
+                    mood,
+                    intensity,
+                    silence,
+                    tension,
+                    calm,
+                    approach,
+                    source,
+                    uncertainty,
+                    date,
+                    emotion_21d,
+                } => {
+                    let mut t = fl::FeelingTrace::new(
+                        date.as_deref().unwrap_or(&today),
+                        &anchor,
+                        &feeling,
+                        &color,
+                        &mood,
+                        intensity,
+                        silence,
+                        tension,
+                        calm,
+                        approach,
+                        &source,
+                        uncertainty,
+                    );
+                    if let Some(v) = &emotion_21d {
+                        let parts: Vec<&str> = v.split(',').collect();
+                        let parsed: Result<Vec<f32>, _> =
+                            parts.iter().map(|x| x.trim().parse::<f32>()).collect();
+                        match parsed {
+                            Ok(vals) if vals.len() == 21 => {
+                                t = t.with_emotion_21d(vals);
+                            }
+                            Ok(vals) => {
+                                eprintln!("--emotion-21d: 21 szám kell, kaptam {}", vals.len());
+                                std::process::exit(2);
+                            }
+                            Err(_) => {
+                                eprintln!("--emotion-21d: 21 szám kell, hibás érték a vektorban");
+                                std::process::exit(2);
+                            }
+                        }
+                    }
+                    match fl::store_dirs(layers, output, &t) {
+                        Ok(id) => println!(
+                            "{} rögzítve id={} kép={}",
+                            fl::FEELING_MARKER,
+                            id,
+                            output.join(format!("feeling-images/{id}.png")).display()
+                        ),
+                        Err(e) => {
+                            eprintln!("feeling store hiba: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                FeelingAction::Recall { query, limit } => {
+                    let lines = fl::recall_dirs_limited(output, &query, limit);
+                    if lines.is_empty() {
+                        println!("(nincs érzésnyom erre: {query})");
+                    }
+                    for l in lines {
+                        println!("{l}");
+                    }
+                }
+                FeelingAction::List { k } => {
+                    let lines = fl::list_lines(output, k);
+                    for l in &lines {
+                        println!("{l}");
+                    }
+                    if lines.is_empty() {
+                        println!("(még nincs érzésnyom)");
+                    }
+                }
+                FeelingAction::Correct {
+                    id,
+                    feeling,
+                    source,
+                    date,
+                } => {
+                    match fl::correct_dirs(
+                        layers,
+                        output,
+                        &id,
+                        date.as_deref().unwrap_or(&today),
+                        &feeling,
+                        &source,
+                    ) {
+                        Ok(new_id) => println!(
+                            "{} korrekció rögzítve id={} (eredeti {id} marad)",
+                            fl::FEELING_MARKER,
+                            new_id
+                        ),
+                        Err(e) => {
+                            eprintln!("feeling correct hiba: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                FeelingAction::Cryo { action } => match action {
+                    FeelingCryoAction::Freeze { date } => {
+                        match fl::cryo_freeze_dirs(output, date.as_deref().unwrap_or(&today)) {
+                            Ok(p) => println!("cryo snapshot: {}", p.display()),
+                            Err(e) => {
+                                eprintln!("cryo freeze hiba: {e}");
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                    FeelingCryoAction::Thaw { path } => {
+                        match fl::cryo_thaw_to(output, Path::new(&path)) {
+                            Ok(traces) => println!(
+                                "cryo thaw ok: {} érzésnyom, képek visszaírva",
+                                traces.len()
+                            ),
+                            Err(e) => {
+                                eprintln!("cryo thaw hiba: {e}");
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                },
+                FeelingAction::Status => println!("{}", fl::status_dirs(output)),
+            }
+        }
         Cmd::Reverie { date, k } => {
             let output_dir = Path::new(&config.paths.output_dir);
             let mut entries = microscope_memory::reverie::load_entries(output_dir);

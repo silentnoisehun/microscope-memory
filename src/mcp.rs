@@ -61,6 +61,9 @@ const WRITE_TOOLS: &[&str] = &[
     "memory_fingerprint",
     "memory_code_store",
     "memory_code_graph",
+    "feeling_remember",
+    "feeling_correct",
+    "feeling_cryo",
 ];
 
 /// Maximum framed MCP message body (16 MiB). Prevents unbounded allocation
@@ -194,6 +197,11 @@ fn handle_tools_call_with_hooks(
     // Execute the tool
     let result = match tool_name {
         "memory_status" => tool_status(config),
+        "feeling_remember" => tool_feeling_remember(config, &args),
+        "feeling_recall" => tool_feeling_recall(config, &args),
+        "feeling_correct" => tool_feeling_correct(config, &args),
+        "feeling_status" => tool_feeling_status(config),
+        "feeling_cryo" => tool_feeling_cryo(config, &args),
         "memory_store" => tool_store(config, &args),
         "memory_recall" => tool_recall(config, &args),
         "memory_find" => tool_find(config, &args),
@@ -1899,6 +1907,114 @@ fn tool_consolidate(config: &Config, args: &Value) -> Result<String, String> {
         output.push_str(&format!("  {}\n", s));
     }
     Ok(output)
+}
+
+fn feeling_dirs(config: &Config) -> (std::path::PathBuf, std::path::PathBuf) {
+    (
+        Path::new(&config.paths.layers_dir).to_path_buf(),
+        Path::new(&config.paths.output_dir).to_path_buf(),
+    )
+}
+fn farg_str<'a>(args: &'a Value, k: &str, d: &'a str) -> &'a str {
+    args.get(k).and_then(|v| v.as_str()).unwrap_or(d)
+}
+fn farg_f32(args: &Value, k: &str, d: f32) -> f32 {
+    args.get(k).and_then(|v| v.as_f64()).unwrap_or(d as f64) as f32
+}
+fn tool_feeling_remember(config: &Config, args: &Value) -> Result<String, String> {
+    let (layers, output) = feeling_dirs(config);
+    let today = crate::reverie::today_date();
+    let mut t = crate::feeling::FeelingTrace::new(
+        farg_str(args, "date", &today),
+        farg_str(args, "anchor", ""),
+        farg_str(args, "feeling", ""),
+        farg_str(args, "color", ""),
+        farg_str(args, "mood", ""),
+        farg_f32(args, "intensity", 0.5),
+        farg_f32(args, "silence_secs", 0.0),
+        farg_f32(args, "tension", 0.5),
+        farg_f32(args, "calm", 0.5),
+        farg_f32(args, "approach", 0.0),
+        farg_str(args, "source", "agent"),
+        farg_f32(args, "uncertainty", 0.5),
+    );
+    if let Some(arr) = args.get("emotion_21d").and_then(|v| v.as_array()) {
+        let vals: Vec<f32> = arr
+            .iter()
+            .filter_map(|v| v.as_f64())
+            .map(|v| v as f32)
+            .collect();
+        if vals.len() != 21 {
+            return Err(format!("emotion_21d: 21 érték kell, kaptam {}", vals.len()));
+        }
+        t = t.with_emotion_21d(vals);
+    }
+    if let Some(obj) = args.get("dimensions").and_then(|v| v.as_object()) {
+        let mut v = t.emotion_21d.clone();
+        for (i, name) in crate::feeling::EMOTION_DIMS.iter().enumerate() {
+            if let Some(x) = obj.get(*name).and_then(|x| x.as_f64()) {
+                v[i] = x as f32;
+            }
+        }
+        t = t.with_emotion_21d(v);
+    }
+    if t.anchor.is_empty() || t.feeling.is_empty() {
+        return Err("feeling_remember: anchor és feeling kötelező".into());
+    }
+    let id = crate::feeling::store_dirs(&layers, &output, &t).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "{} rögzítve id={} kép={}. {}",
+        crate::feeling::FEELING_MARKER,
+        id,
+        output.join(format!("feeling-images/{id}.png")).display(),
+        crate::feeling::RULES
+    ))
+}
+fn tool_feeling_recall(config: &Config, args: &Value) -> Result<String, String> {
+    let (_, output) = feeling_dirs(config);
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+    let lines = crate::feeling::recall_dirs_limited(&output, farg_str(args, "query", ""), limit);
+    if lines.is_empty() {
+        return Ok("(nincs érzésnyom)".into());
+    }
+    Ok(lines.join("\n"))
+}
+fn tool_feeling_correct(config: &Config, args: &Value) -> Result<String, String> {
+    let (layers, output) = feeling_dirs(config);
+    let today = crate::reverie::today_date();
+    let id = crate::feeling::correct_dirs(
+        &layers,
+        &output,
+        farg_str(args, "id", ""),
+        farg_str(args, "date", &today),
+        farg_str(args, "feeling", ""),
+        farg_str(args, "source", "agent"),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "{} korrekció rögzítve id={} (eredeti marad)",
+        crate::feeling::FEELING_MARKER,
+        id
+    ))
+}
+fn tool_feeling_status(config: &Config) -> Result<String, String> {
+    let (_, output) = feeling_dirs(config);
+    Ok(crate::feeling::status_dirs(&output))
+}
+fn tool_feeling_cryo(config: &Config, args: &Value) -> Result<String, String> {
+    let (_, output) = feeling_dirs(config);
+    let today = crate::reverie::today_date();
+    match farg_str(args, "action", "") {
+        "freeze" => crate::feeling::cryo_freeze_dirs(&output, farg_str(args, "date", &today))
+            .map(|p| format!("cryo snapshot: {}", p.display()))
+            .map_err(|e| e.to_string()),
+        "thaw" => crate::feeling::cryo_thaw_to(&output, Path::new(farg_str(args, "path", "")))
+            .map(|t| format!("cryo thaw ok: {} érzésnyom, képek visszaírva", t.len()))
+            .map_err(|e| e.to_string()),
+        other => Err(format!(
+            "feeling_cryo: action freeze|thaw kell, kaptam: {other}"
+        )),
+    }
 }
 
 fn tool_dream(config: &Config, args: &Value) -> Result<String, String> {

@@ -33,12 +33,110 @@ pub enum WmAction {
 }
 
 #[derive(Subcommand)]
+pub enum FeelingAction {
+    /// Érzésnyom rögzítése szó/emlék mellé (nem tény, nem álom).
+    /// Példa: feeling store --anchor "Auróra otthon" --feeling "csend otthon volt"
+    ///   --color "holdsarló ezüst" --mood nyugalom --intensity 0.8 --silence 12
+    ///   --tension 0.2 --calm 0.9 --approach 0.7 --source "Máté reggel" --uncertainty 0.3
+    Store {
+        /// Kapcsolt szó/emlék horgony
+        #[arg(long)]
+        anchor: String,
+        /// Érzés leírása — nem tényállítás
+        #[arg(long)]
+        feeling: String,
+        #[arg(long, default_value = "")]
+        color: String,
+        #[arg(long, default_value = "")]
+        mood: String,
+        /// 0..1
+        #[arg(long, default_value = "0.5")]
+        intensity: f32,
+        /// Csend hossza másodpercben
+        #[arg(long, default_value = "0")]
+        silence: f32,
+        #[arg(long, default_value = "0.5")]
+        tension: f32,
+        #[arg(long, default_value = "0.5")]
+        calm: f32,
+        /// -1..1 közeledés
+        #[arg(long, default_value = "0")]
+        approach: f32,
+        #[arg(long, default_value = "agent")]
+        source: String,
+        /// 0..1 bizonytalanság — mindig vele utazik
+        #[arg(long, default_value = "0.5")]
+        uncertainty: f32,
+        /// Dátum YYYY-MM-DD (alap: ma)
+        #[arg(long)]
+        date: Option<String>,
+        /// 21D érzelmi tér vektor, 21 szám vesszővel (EMOTION_DIMS sorrend);
+        /// üresen a mezőkből származik. Spectrogram ennek vetülete, nem hang.
+        #[arg(long)]
+        emotion_21d: Option<String>,
+    },
+    /// Érzés-recall horgony/keresés alapján — mindig [ÉRZÉS] jelöléssel
+    Recall {
+        #[arg(default_value = "")]
+        query: String,
+        /// Legfeljebb ennyi csoport (lánc) a legutóbbiakból; 0 = mind
+        #[arg(long, default_value = "50")]
+        limit: usize,
+    },
+    /// Minden érzésnyom listája [ÉRZÉS] jelöléssel
+    List {
+        #[arg(default_value = "20")]
+        k: usize,
+    },
+    /// Korrekció az eredeti mellé (az eredeti marad)
+    Correct {
+        /// Eredeti érzésnyom id (feeling list/status mutatja)
+        id: String,
+        #[arg(long)]
+        feeling: String,
+        #[arg(long, default_value = "agent")]
+        source: String,
+        #[arg(long)]
+        date: Option<String>,
+    },
+    /// Cryo snapshot: freeze / thaw (képekkel, hash-ellenőrzéssel)
+    Cryo {
+        #[command(subcommand)]
+        action: FeelingCryoAction,
+    },
+    /// Állapot és szabályok: érzés nem tény
+    Status,
+}
+
+#[derive(Subcommand)]
+pub enum FeelingCryoAction {
+    /// Érzés-sík befagyasztása (spectrogram képekkel)
+    Freeze {
+        #[arg(long)]
+        date: Option<String>,
+    },
+    /// Snapshot visszaolvasása hash-ellenőrzéssel, képek visszaírásával.
+    /// Sérült snapshot hibát ad, nem találgat.
+    Thaw {
+        /// Snapshot fájl útja
+        path: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum Cmd {
     /// Build binary index from raw layer files (from scratch)
     Build {
         /// Force rebuild even if layer files are unchanged
         #[arg(long)]
         force: bool,
+    },
+    /// Feeling plane — érzés-sík a szavak mellett, igazi emlékhez.
+    /// Érzés nem tény és nem álom: külön sidecar, [ÉRZÉS] jelöléssel,
+    /// spectrogram PNG képpel, cryo snapshottal. Szabályok: feeling status.
+    Feeling {
+        #[command(subcommand)]
+        action: FeelingAction,
     },
     /// Store a new memory
     Store {

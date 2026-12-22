@@ -662,7 +662,59 @@ pub(crate) fn handle_tools_list(id: &Value, config: &Config) -> Value {
                         },
                         "required": ["action"]
                     }
-                }
+                },
+                {
+                    "name": "feeling_remember",
+                    "description": "Érzés-sík: record a feeling trace BESIDE a word/memory anchor — color, mood, intensity, silence, wave (tension/calm/approach), source, uncertainty, 21D emotional space vector; spectrogram PNG is its projection, NOT audio. RULE: a feeling is NEVER fact and never dream; never state it as fact. Recall returns it only with [ÉRZÉS] marker.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "anchor": { "type": "string", "description": "Word/memory anchor the feeling sits beside" },
+                            "feeling": { "type": "string", "description": "Feeling description — not a fact claim" },
+                            "color": { "type": "string", "default": "" },
+                            "mood": { "type": "string", "default": "" },
+                            "intensity": { "type": "number", "default": 0.5 },
+                            "silence_secs": { "type": "number", "default": 0 },
+                            "tension": { "type": "number", "default": 0.5 },
+                            "calm": { "type": "number", "default": 0.5 },
+                            "approach": { "type": "number", "default": 0 },
+                            "source": { "type": "string", "default": "agent" },
+                            "uncertainty": { "type": "number", "default": 0.5 },
+                            "date": { "type": "string", "description": "YYYY-MM-DD, default today" },
+                            "emotion_21d": { "type": "array", "items": { "type": "number" }, "description": "21D emotional space, 21 values 0..1 in EMOTION_DIMS order; derived from fields if omitted" },
+                            "dimensions": { "type": "object", "description": "Named 21D dimensions (Hungarian names), overrides derived values" }
+                        },
+                        "required": ["anchor", "feeling"]
+                    }
+                },
+                {
+                    "name": "feeling_recall",
+                    "description": "Recall feeling traces by anchor/query. Always [ÉRZÉS]-marked with date/source/uncertainty. A feeling is never fact — do not present it as fact.",
+                    "inputSchema": { "type": "object", "properties": {
+                        "query": { "type": "string", "default": "" },
+                        "limit": { "type": "integer", "default": 50, "description": "Max correction-chain groups, most recent; 0 = all" } }, "required": [] }
+                },
+                {
+                    "name": "feeling_correct",
+                    "description": "Correction BESIDE the original feeling trace; the original remains.",
+                    "inputSchema": { "type": "object", "properties": {
+                        "id": { "type": "string" }, "feeling": { "type": "string" },
+                        "source": { "type": "string", "default": "agent" },
+                        "date": { "type": "string" } }, "required": ["id", "feeling"] }
+                },
+                {
+                    "name": "feeling_status",
+                    "description": "Feeling plane status and rules: feeling is not fact, not dream.",
+                    "inputSchema": { "type": "object", "properties": {}, "required": [] }
+                },
+                {
+                    "name": "feeling_cryo",
+                    "description": "Cryo snapshot of the feeling plane incl. 21D-projection spectrogram images: action=freeze|thaw, path for thaw. Corrupt snapshot errors, never guesses.",
+                    "inputSchema": { "type": "object", "properties": {
+                        "action": { "type": "string", "enum": ["freeze", "thaw"] },
+                        "date": { "type": "string" }, "path": { "type": "string" } },
+                        "required": ["action"] }
+                },
             ]
         }
     });

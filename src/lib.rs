@@ -21,6 +21,7 @@ pub mod emotional;
 pub mod emotional_state;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod federation;
+pub mod feeling;
 pub mod fingerprint;
 pub mod hebbian;
 pub mod no_learn;

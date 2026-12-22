@@ -1608,7 +1608,7 @@ fn tool_mql_query(config: &Config, args: &Value) -> Result<String, String> {
                 r.score,
                 crate::safe_truncate(text, 150)
             ));
-        } else if let Some(entry) = appended.get(r.block_idx) {
+        } else if let Some(entry) = appended.get(r.block_idx.saturating_sub(1_000_000)) {
             let layer = LAYER_NAMES.get(entry.layer_id as usize).unwrap_or(&"?");
             output.push_str(&format!(
                 "[APPEND {} score={:.3}] {}\n",
@@ -2351,7 +2351,7 @@ fn tool_radial(config: &Config, args: &Value) -> Result<String, String> {
                 primary.dist_sq,
                 crate::safe_truncate(text, 150)
             ));
-        } else if let Some(entry) = appended.get(primary.block_idx) {
+        } else if let Some(entry) = appended.get(primary.block_idx.saturating_sub(1_000_000)) {
             let layer = LAYER_NAMES.get(entry.layer_id as usize).unwrap_or(&"?");
             output.push_str(&format!(
                 "  [APPEND {} dist={:.3}] {}\n",
@@ -2377,7 +2377,7 @@ fn tool_radial(config: &Config, args: &Value) -> Result<String, String> {
                     n.weight,
                     crate::safe_truncate(text, 100)
                 ));
-            } else if let Some(entry) = appended.get(n.block_idx) {
+            } else if let Some(entry) = appended.get(n.block_idx.saturating_sub(1_000_000)) {
                 let layer = LAYER_NAMES.get(entry.layer_id as usize).unwrap_or(&"?");
                 output.push_str(&format!(
                     "  [APPEND {} dist={:.3}] {}\n",

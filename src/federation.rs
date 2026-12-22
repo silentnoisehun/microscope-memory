@@ -294,10 +294,10 @@ fn mql_single(
 
     results
         .iter()
-        .map(|r| {
+        .filter_map(|r| {
             if r.is_main {
                 let h = reader.header(r.block_idx);
-                FederatedResult {
+                Some(FederatedResult {
                     text: reader.text(r.block_idx).to_string(),
                     depth: h.depth,
                     layer: LAYER_NAMES
@@ -307,10 +307,10 @@ fn mql_single(
                     score: r.score / weight,
                     source_index: name.to_string(),
                     is_append: false,
-                }
+                })
             } else {
-                let entry = &appended[r.block_idx];
-                FederatedResult {
+                let entry = appended.get(r.block_idx.saturating_sub(1_000_000))?;
+                Some(FederatedResult {
                     text: entry.text.clone(),
                     depth: entry.depth,
                     layer: LAYER_NAMES
@@ -320,7 +320,7 @@ fn mql_single(
                     score: r.score / weight,
                     source_index: name.to_string(),
                     is_append: true,
-                }
+                })
             }
         })
         .collect()

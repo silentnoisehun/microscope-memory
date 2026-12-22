@@ -216,7 +216,8 @@ impl ArchetypeState {
                 continue;
             }
             let statement = format!(
-                "Archetype '{}' emerged from {} member memories.",
+                "Archetype {} '{}' emerged from {} member memories.",
+                archetype.id,
                 archetype.label,
                 supports.len()
             );

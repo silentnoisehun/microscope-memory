@@ -629,7 +629,7 @@ fn compute_is_new_source(
         .get(&claim_hash)
         .map(|r| r.source_id == support_source)
         .unwrap_or(false);
-    let same_source = already_supported || author_echo;
+    let same_source = support_source == 0 || already_supported || author_echo;
 
     // Check 2: cosine similarity with claim text → self-echo
     let cosine_echo = match (support_text, claim_text, provider) {

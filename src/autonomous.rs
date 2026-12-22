@@ -272,12 +272,16 @@ impl AutonomousEngine {
                 println!("  {}", summary.cyan());
                 println!("{}", formatted);
 
-                self.store_result(
-                    config,
-                    &format!("Daydream: {} | {}", seed, result.final_narrative),
-                    "associative",
-                    4,
-                );
+                // Dream goes to reverie only, never fact layers.
+                let date = crate::reverie::today_date();
+                let entry = daydream::to_reverie(&result, &date);
+                if let Err(e) = crate::reverie::append_entry(
+                    output_dir,
+                    std::path::Path::new(&config.paths.layers_dir),
+                    &entry,
+                ) {
+                    eprintln!("  reverie store error: {e}");
+                }
                 self.speak(&format!(
                     "Mira álma kész. {} lépés, érzelmi eltolódás: {:.2}",
                     result.steps.len(),

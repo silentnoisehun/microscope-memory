@@ -1730,13 +1730,13 @@ async fn mql_query(
                 .unwrap_or("unknown")
                 .to_string();
             (t, h.depth, l)
-        } else if let Some(entry) = appended.get(r.block_idx) {
+        } else if let Some(entry) = appended.get(r.block_idx.saturating_sub(1_000_000)) {
             let l = LAYER_NAMES
                 .get(entry.layer_id as usize)
                 .copied()
                 .unwrap_or("unknown")
                 .to_string();
-            (entry.text.clone(), 4u8, l)
+            (entry.text.clone(), entry.depth, l)
         } else {
             continue;
         };

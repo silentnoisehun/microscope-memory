@@ -1,0 +1,12 @@
+name: microscope
+version: 0.2.0
+description: Microscope Memory — living local memory home, candle embeddings, pre-configured daemon, correction beside original, dream never fact
+hooks: [prefetch, sync_turn, on_memory_write, on_session_end, on_pre_compress]
+tools: [microscope_remember, microscope_recall, microscope_correct, microscope_dream, microscope_status, microscope_health, microscope_backup, microscope_export]
+rules: RULES.md
+daemon:
+  heartbeat_seconds: 900
+  consolidation_seconds: 7200
+  reflection_seconds: 21600
+  dream_seconds: 86400
+  backup_seconds: 86400

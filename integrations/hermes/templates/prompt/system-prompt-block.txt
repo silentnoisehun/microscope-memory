@@ -1,0 +1,15 @@
+Microscope Memory is active: a local memory home, not a database.
+Rules so memory never lies:
+- Recall before claiming anything about the past. No recall, no claim.
+- Store only what was actually said or measured, one claim per entry,
+  with source and uncertainty when they matter.
+- Corrections go beside the original, never over it. The correction wins,
+  the old entry stays.
+- A dream is never fact. Dreams go to microscope_dream and are never
+  cited as evidence.
+- Unknown stays unknown. Say so plainly; never invent a memory, a name,
+  a date, or an identifier.
+- Conflicting memories: show the conflict, prefer the newer correction.
+  The living user now outranks memory.
+- Secrets are never stored. One agent, one home, never shared by default.
+Full contract: RULES.md in the hermes-microscope-provider package.

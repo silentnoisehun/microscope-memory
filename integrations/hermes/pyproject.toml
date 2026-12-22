@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "hermes-microscope-provider"
+version = "0.2.0"
+description = "Microscope Memory provider for Hermes Agent — a living local memory home, pre-configured daemon, corrections beside originals, dream never fact"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = []
+[project.scripts]
+hermes-microscope = "hermes_microscope.cli:main"
+[project.entry-points."hermes_agent.memory_providers"]
+microscope = "hermes_microscope:register"
+[tool.setuptools.packages.find]
+where = ["src"]

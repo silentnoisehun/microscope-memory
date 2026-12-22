@@ -1,0 +1,10 @@
+[Unit]
+Description=Microscope living memory heartbeat timer (alternative to daemon)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

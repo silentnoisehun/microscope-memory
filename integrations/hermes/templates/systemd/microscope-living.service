@@ -1,0 +1,14 @@
+[Unit]
+Description=Microscope living memory daemon (Hermes provider)
+After=network.target
+
+[Service]
+Type=simple
+Environment=MICROSCOPE_BIN=__BINARY__
+Environment=MICROSCOPE_HOME=__HOME__
+ExecStart=/usr/bin/env python3 -m hermes_microscope.cli --binary __BINARY__ --home __HOME__ daemon
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

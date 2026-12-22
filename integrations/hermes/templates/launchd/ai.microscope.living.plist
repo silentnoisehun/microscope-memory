@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>ai.microscope.living</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/bin/env</string><string>python3</string><string>-m</string>
+    <string>hermes_microscope.cli</string><string>--binary</string><string>__BINARY__</string>
+    <string>--home</string><string>__HOME__</string><string>daemon</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>MICROSCOPE_BIN</key><string>__BINARY__</string>
+    <key>MICROSCOPE_HOME</key><string>__HOME__</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>__HOME__/daemon.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/daemon.err.log</string>
+</dict></plist>

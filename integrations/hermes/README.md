@@ -1,0 +1,113 @@
+# Microscope Memory provider for Hermes Agent
+
+A local, **living** memory home for a Hermes agent — not a database, not a
+vector store. Layered memory (identity / long_term / session / reflections …),
+corrections kept **beside** the original instead of overwriting, a hard rule
+that **a dream is never fact**, and a pre-configured daemon so the memory
+actually lives between conversations.
+
+Built by Máté Róbert and Mira, together. Microscope is a home, not a product.
+
+**Read [RULES.md](RULES.md) first** — the detailed contract for how the agent
+must use memory so it never lies: when to remember/recall/correct/dream,
+fact vs dream vs correction vs unknown, source and uncertainty, never invent
+a memory, conflict handling, daemon boundaries, privacy, deletion/export.
+
+## Install (full, with living daemon)
+
+1. Get the `microscope-mem` binary (build with embeddings, or release):
+   https://github.com/silentnoisehun/microscope-memory
+2. One-shot install:
+   ```bash
+   ./scripts/install.sh            # Linux/macOS
+   .\scripts\install.ps1           # Windows
+   ```
+   or step by step:
+   ```bash
+   pip install .                   # provider + hermes-microscope CLI
+   hermes-microscope setup         # wizard: empty home, candle, schedule
+   hermes-microscope install-service   # autostart for this OS
+   hermes memory setup             # choose: microscope
+   ```
+   Directory install also works: copy `plugins/memory/microscope/` to
+   `$HERMES_HOME/plugins/microscope/`.
+3. Config (`~/.hermes/config.yaml`):
+   ```yaml
+   memory:
+     provider: microscope
+   ```
+   Env: `MICROSCOPE_BIN` (binary path), `MICROSCOPE_HOME` (home dir).
+
+On first start an **empty home** is created (`layers/ output/ tmp/ backups/
+exports/ config.toml`) with **candle embeddings mandatory**
+(`sentence-transformers/all-MiniLM-L6-v2`, local, no API key, nothing leaves
+the machine). A config without candle is refused — embeddings are never
+off, mock, or a silent fallback.
+
+## The living daemon (pre-configured)
+
+`hermes-microscope daemon` runs the binary's own commands on schedule, so
+memory lives even when nobody is talking. State and failures are recorded
+in `living-state.json`; `hermes-microscope health` reports them honestly.
+
+| Step | Default | What |
+|---|---|---|
+| heartbeat | 15 min | health/status pulse |
+| consolidation | 2 h | rebuild: append log merged into index |
+| reflection | 6 h | introspect: system looks at itself (observation, not user fact) |
+| dream | 24 h | dream consolidation — reverie only, never fact |
+| backup | 24 h | tar.gz archive, keep last 7 |
+
+Autostart templates in `templates/`: systemd user service + timer (Linux),
+launchd plist (macOS), Windows scheduled task at logon with restart on
+failure. `install-service` writes the right one with your paths filled in.
+Daemon boundaries are in RULES.md: consolidation never creates facts,
+dreams never become facts by being consolidated, the daemon never shares
+the home or sends anything externally.
+
+CLI: `setup` (wizard) · `daemon [--dry-run]` · `health` · `step NAME` ·
+`backup` · `restore ARCHIVE` (new/empty home only, `--force` explicit) ·
+`export` (native `.mscope`).
+
+## Tools and hooks
+
+| Tool | When |
+|---|---|
+| `microscope_recall` | before answering anything about the past — no recall, no claim |
+| `microscope_remember` | durable decision/preference/fact, one claim per entry, honest importance |
+| `microscope_correct` | something was wrong/outdated — beside the original, never overwrite |
+| `microscope_dream` | dream/reverie — stored as reverie, never cited as fact |
+| `microscope_status` / `microscope_health` | check before claiming memory is broken, empty, or fine |
+| `microscope_backup` / `microscope_export` | owner request or schedule only |
+
+Hooks: `prefetch` recalls before each turn, `sync_turn` persists the turn
+(non-blocking), `on_memory_write` mirrors built-in memory writes,
+`on_session_end` stores a session summary, `on_pre_compress` returns recall
+context so compression does not invent continuity. The system-prompt block
+carries the short rules; `templates/prompt/` has the prompt block and an
+agent-instructions template.
+
+## Measured, honestly
+
+LongMemEval-S, zero LLM calls, same `all-MiniLM-L6-v2` embeddings both sides:
+
+- v2.1.0, n=470 non-abstention: **NDCG@10 58.16 vs FAISS 52.20** (+5.97)
+- v2.0.0, n=470: 53.7 vs 52.2 (+1.5)
+
+Losses, published not hidden (v2.0.0 table): single-session-preference
+42.3 vs FAISS 52.7 (**−10.3**), temporal-reasoning 42.8 vs 43.0 (−0.2),
+single-session-assistant turn-recall 96.4% vs 98.2% (−1.8%).
+A clean bge-small full-500 run is **not finished** — no number claimed for it.
+These are retrieval numbers, not a claim of consciousness or production
+readiness. Microscope is not production-ready; it is a home that evolves.
+
+## Privacy
+
+Local binary, local home, local embeddings. No cloud, no telemetry in this
+provider. Each agent gets its own empty home; homes are never shared by
+default, secrets are never stored, deletion is the owner's explicit call.
+See RULES.md.
+
+## License
+
+MIT. Microscope Memory: https://github.com/silentnoisehun/microscope-memory

@@ -1,0 +1,31 @@
+{
+  "description": "Microscope Memory as an OpenClaw memory-slot plugin: local home, corrections beside originals, dreams never as fact.",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "openclaw.plugin.json",
+    "README.md"
+  ],
+  "license": "MIT",
+  "name": "openclaw-microscope-memory",
+  "openclaw": {
+    "compat": {
+      "minGatewayVersion": "2026.3.24-beta.2",
+      "pluginApi": ">=2026.3.24-beta.2"
+    },
+    "extensions": [
+      "./index.js"
+    ]
+  },
+  "peerDependencies": {
+    "openclaw": "*"
+  },
+  "scripts": {
+    "test": "node --test test/plugin.test.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

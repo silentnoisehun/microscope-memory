@@ -28,3 +28,12 @@ challenge. Microscope Memory itself is pre-existing open-source work
 (MIT, this repository). The skill scripts use only the Python standard
 library, call no model, and require no paid service; embeddings run
 locally (candle) and nothing leaves the machine.
+
+## Microscope Memory — OpenClaw memory plugin
+
+`microscope-memory-plugin/` is Microscope Memory as the OpenClaw **memory
+slot owner** (`kind: "memory"`, `plugins.slots.memory = "microscope-memory"`):
+`memory_search` / `memory_get` plus `microscope_remember`,
+`microscope_correct`, `microscope_dream`, `microscope_status`. Local home
+per agent, local binary over MCP, candle embeddings pinned. See its
+[README](microscope-memory-plugin/README.md) for install and config.

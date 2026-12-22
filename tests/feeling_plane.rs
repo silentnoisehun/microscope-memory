@@ -54,7 +54,7 @@ fn feeling_beside_fact_not_fact() {
     let thawed = cryo_thaw(&p).unwrap();
     assert_eq!(thawed.len(), 2);
     assert_eq!(thawed[0].feeling, "csend otthon volt");
-    assert!(MAX_IMPORTANCE < 7);
+    const { assert!(MAX_IMPORTANCE < 7) };
 }
 #[test]
 fn spectrogram_png_real_image_and_cryo_freezes_it() {

@@ -377,8 +377,8 @@ impl MicroscopeService {
             } else {
                 let append_path = self.append_path();
                 let appended = read_append_log(&append_path);
-                if idx < appended.len() {
-                    appended[idx].text.clone()
+                if idx.saturating_sub(1_000_000) < appended.len() {
+                    appended[idx.saturating_sub(1_000_000)].text.clone()
                 } else {
                     "<unknown>".to_string()
                 }
@@ -389,7 +389,10 @@ impl MicroscopeService {
             } else {
                 let append_path = self.append_path();
                 let appended = read_append_log(&append_path);
-                appended.get(idx).map(|e| e.layer_id).unwrap_or(0)
+                appended
+                    .get(idx.saturating_sub(1_000_000))
+                    .map(|e| e.layer_id)
+                    .unwrap_or(0)
             };
 
             let layer_name = LAYER_NAMES.get(layer_id as usize).unwrap_or(&"?");
@@ -498,7 +501,10 @@ impl MicroscopeService {
             } else {
                 let append_path = self.append_path();
                 let appended = read_append_log(&append_path);
-                appended.get(idx).map(|e| e.layer_id).unwrap_or(0)
+                appended
+                    .get(idx.saturating_sub(1_000_000))
+                    .map(|e| e.layer_id)
+                    .unwrap_or(0)
             };
 
             let layer_name = LAYER_NAMES.get(layer_id as usize).unwrap_or(&"?");
@@ -543,7 +549,9 @@ impl MicroscopeService {
             } else {
                 let append_path = self.append_path();
                 let appended = read_append_log(&append_path);
-                let entry = appended.get(idx).unwrap();
+                let Some(entry) = appended.get(idx.saturating_sub(1_000_000)) else {
+                    continue;
+                };
                 let name = LAYER_NAMES.get(entry.layer_id as usize).unwrap_or(&"?");
                 (entry.text.clone(), name.to_string())
             };
@@ -581,7 +589,10 @@ impl MicroscopeService {
         let appended = read_append_log(&append_path);
 
         let q = crate::query::parse(&mql);
-        let qr = crate::query::execute(&q, &reader, &appended);
+        let ledger = crate::memory_atom::AtomLedger::load(
+            &std::path::Path::new(&self.config.paths.output_dir).join("memory_atoms.bin"),
+        );
+        let qr = crate::query::execute_with_ledger(&q, &reader, &appended, Some(&ledger));
 
         let mut results: Vec<serde_json::Value> = Vec::new();
         for r in &qr {
@@ -589,7 +600,7 @@ impl MicroscopeService {
                 reader.text(r.block_idx).to_string()
             } else {
                 appended
-                    .get(r.block_idx)
+                    .get(r.block_idx.saturating_sub(1_000_000))
                     .map(|e| e.text.clone())
                     .unwrap_or_default()
             };
@@ -597,7 +608,10 @@ impl MicroscopeService {
             let layer_id = if r.is_main {
                 reader.header(r.block_idx).layer_id
             } else {
-                appended.get(r.block_idx).map(|e| e.layer_id).unwrap_or(0)
+                appended
+                    .get(r.block_idx.saturating_sub(1_000_000))
+                    .map(|e| e.layer_id)
+                    .unwrap_or(0)
             };
 
             let layer_name = LAYER_NAMES.get(layer_id as usize).unwrap_or(&"?");
@@ -714,8 +728,26 @@ impl MicroscopeService {
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
 
-            let output_path = output
-                .unwrap_or_else(|| format!("{}/speak_{}.wav", self.config.paths.output_dir, ts));
+            // Output contained under output_dir, plain filename only.
+            let output_name = match output {
+                None => format!("speak_{}.wav", ts),
+                Some(o) => {
+                    let name = std::path::Path::new(&o)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .filter(|n| !n.is_empty() && n.ends_with(".wav"));
+                    match name {
+                        Some(n) => n,
+                        None => {
+                            return Err(McpError::invalid_params(
+                                "output must be a .wav filename",
+                                None,
+                            ))
+                        }
+                    }
+                }
+            };
+            let output_path = format!("{}/{}", self.config.paths.output_dir, output_name);
 
             // Ensure output directory exists
             let out_dir = std::path::Path::new(&self.config.paths.output_dir);
@@ -729,24 +761,14 @@ impl MicroscopeService {
             std::fs::write(&text_path, &text)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?;
 
-            // PowerShell one-liner: find voice → SAPI → WAV
-            let ps_cmd = format!(
-                r#"Add-Type -AssemblyName System.Speech;$s=\
-New-Object System.Speech.Synthesis.SpeechSynthesizer;$vs=$s.GetVoices();\
-$sel=$null;foreach($v in $vs){{if($v.GetDescription()-like '*{voice}*')\
-{{$sel=$v;break}}}}if(-not $sel){{foreach($v in $vs){{if($v.Culture.Name \
--eq 'hu-HU'){{$sel=$v;break}}}}}}if($sel){{$s.Voice=$sel}}$s.Rate=0;\
-$s.Volume=100;$fs=New-Object System.IO.FileStream('{output_path}',\
-[System.IO.FileMode]::Create);$wf=New-Object System.Speech.Synthesis.\
-WaveFileWriter($fs);$s.AudioOutputStream=$wf;$t=Get-Content -Path \
-'{text_path}' -Raw;$s.Speak($t);$wf.Dispose();$fs.Dispose();$s.Dispose()"#,
-                voice = voice.replace("'", "''"),
-                output_path = output_path.replace('\\', "\\\\"),
-                text_path = text_path.to_string_lossy().replace('\\', "\\\\"),
-            );
+            // Fixed script; caller values via env, never interpolated.
+            let ps_cmd = r#"Add-Type -AssemblyName System.Speech;$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;$vs=$s.GetVoices();$sel=$null;foreach($v in $vs){if($v.GetDescription().Contains($env:MS_TTS_VOICE)){$sel=$v;break}}if(-not $sel){foreach($v in $vs){if($v.Culture.Name -eq 'hu-HU'){$sel=$v;break}}}if($sel){$s.Voice=$sel}$s.Rate=0;$s.Volume=100;$fs=New-Object System.IO.FileStream($env:MS_TTS_OUTPUT,[System.IO.FileMode]::Create);$wf=New-Object System.Speech.Synthesis.WaveFileWriter($fs);$s.AudioOutputStream=$wf;$t=Get-Content -Path $env:MS_TTS_TEXT -Raw;$s.Speak($t);$wf.Dispose();$fs.Dispose();$s.Dispose()"#;
 
             let proc = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+                .args(["-NoProfile", "-NonInteractive", "-Command", ps_cmd])
+                .env("MS_TTS_VOICE", &voice)
+                .env("MS_TTS_OUTPUT", &output_path)
+                .env("MS_TTS_TEXT", &text_path)
                 .output();
 
             // Clean up temp file

@@ -205,7 +205,7 @@ impl ThoughtGraphState {
                         project_id,
                         &statement,
                         crate::memory_atom::AtomKind::Observation,
-                        "thought pattern",
+                        "",
                         "thought_graph",
                         50,
                         &supports,

@@ -82,7 +82,10 @@ pub fn append_entry(path: &Path, entry: &TimelineEntry) -> Result<(), String> {
     }
 
     let text_bytes = entry.text.as_bytes();
-    let len = text_bytes.len().min(MAX_TEXT_LEN);
+    let mut len = text_bytes.len().min(MAX_TEXT_LEN);
+    while len > 0 && !entry.text.is_char_boundary(len) {
+        len -= 1;
+    }
 
     file.write_all(&entry.ts_ms.to_le_bytes())
         .map_err(|e| format!("write ts: {}", e))?;
@@ -191,7 +194,10 @@ impl TimeWindow {
             "last_session" => Ok(TimeWindow::LastSession),
             "all" => Ok(TimeWindow::All),
             other if other.starts_with("last_") && other.ends_with("_days") => {
-                let n: u64 = other[5..other.len() - 5]
+                let n: u64 = other
+                    .strip_prefix("last_")
+                    .and_then(|s| s.strip_suffix("_days"))
+                    .unwrap_or("")
                     .parse()
                     .map_err(|_| format!("invalid window: {}", s))?;
                 if n == 0 || n > 365 {
@@ -229,11 +235,11 @@ impl TimeWindow {
             }
             TimeWindow::Yesterday => {
                 let today_start = now_ms - (now_ms % DAY_MS);
-                (today_start - DAY_MS, today_start)
+                (today_start.saturating_sub(DAY_MS), today_start)
             }
             TimeWindow::LastDays(n) => {
                 let n = (*n).max(1);
-                let start = now_ms - n * DAY_MS;
+                let start = now_ms.saturating_sub(n.saturating_mul(DAY_MS));
                 (start, now_ms)
             }
             TimeWindow::Since(ms) => (*ms, u64::MAX),
@@ -261,19 +267,16 @@ pub fn filter_at(
     }
     match window {
         TimeWindow::LastSession => {
-            // Find the largest gap; that's the session boundary.
+            // Last gap >= 6h is the session boundary (not largest).
+            const SIX_H_MS: u64 = 6 * 3_600_000;
             let mut last_gap_pos = 0usize;
-            let mut last_gap_ms: u64 = 0;
             for i in 1..entries.len() {
                 let gap = entries[i].ts_ms.saturating_sub(entries[i - 1].ts_ms);
-                if gap > last_gap_ms {
-                    last_gap_ms = gap;
+                if gap >= SIX_H_MS {
                     last_gap_pos = i;
                 }
             }
-            // 6h threshold: if the biggest gap is < 6h, fall back to "all".
-            const SIX_H_MS: u64 = 6 * 3_600_000;
-            if last_gap_ms < SIX_H_MS {
+            if last_gap_pos == 0 {
                 entries.to_vec()
             } else {
                 entries[last_gap_pos..].to_vec()
@@ -354,7 +357,7 @@ fn is_leap(y: u64) -> bool {
 ///   YYYY-MM-DD HH:MM:SS
 /// Returns epoch_ms (UTC) or None.
 pub fn parse_iso8601_to_epoch_ms(s: &str) -> Option<u64> {
-    let s = s.trim().replace(' ', "T");
+    let s = s.trim().replace([' ', 't'], "T");
     let mut parts = s.split('T');
     let date_part = parts.next()?;
     let time_part = parts.next();
@@ -373,6 +376,7 @@ pub fn parse_iso8601_to_epoch_ms(s: &str) -> Option<u64> {
 
     let (mut h, mut mi, mut sec) = (0u64, 0u64, 0u64);
     if let Some(t) = time_part {
+        let t = t.trim_end_matches(['Z', 'z']);
         let tps: Vec<u64> = t.split(':').filter_map(|p| p.parse().ok()).collect();
         if !tps.is_empty() {
             h = tps[0];
@@ -493,6 +497,42 @@ mod tests {
         // Just verify it's a sensible positive number.
         assert!(ms > 1_700_000_000_000);
         assert!(ms < 2_000_000_000_000);
+    }
+
+    #[test]
+    fn test_window_since_iso_and_last_days_no_panic() {
+        assert!(matches!(
+            TimeWindow::parse("since:2026-12-22T10:30:00").unwrap(),
+            TimeWindow::Since(_)
+        ));
+        assert!(
+            matches!(TimeWindow::parse("since:2026-12-22T10:30:45Z").unwrap(), TimeWindow::Since(ms) if ms % 60_000 == 45_000)
+        );
+        assert!(TimeWindow::parse("last_days").is_err());
+    }
+
+    #[test]
+    fn test_last_session_uses_last_gap_not_largest() {
+        let h = 3_600_000u64;
+        let entries = vec![
+            entry("a", 0, STATUS_NORMAL),
+            entry("b", 48 * h, STATUS_NORMAL),
+            entry("c", 49 * h, STATUS_NORMAL),
+            entry("d", 59 * h, STATUS_NORMAL),
+        ];
+        let f = filter_at(&entries, &TimeWindow::LastSession, 60 * h);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].text, "d");
+    }
+
+    #[test]
+    fn test_utf8_truncation_char_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.bin");
+        let text = format!("{}ő", "a".repeat(MAX_TEXT_LEN - 1));
+        append_entry(&p, &entry(&text, 1, STATUS_NORMAL)).unwrap();
+        let got = read_all(&p);
+        assert!(!got[0].text.contains('\u{fffd}'));
     }
 
     #[test]

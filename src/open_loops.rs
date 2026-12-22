@@ -235,7 +235,10 @@ fn write_entry(path: &Path, entry: &OpenLoopEntry) -> Result<(), String> {
     }
 
     let text_bytes = entry.text.as_bytes();
-    let len = text_bytes.len().min(MAX_TEXT_LEN);
+    let mut len = text_bytes.len().min(MAX_TEXT_LEN);
+    while len > 0 && !entry.text.is_char_boundary(len) {
+        len -= 1;
+    }
 
     file.write_all(&entry.id.to_le_bytes())
         .map_err(|e| format!("write id: {}", e))?;

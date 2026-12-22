@@ -1660,6 +1660,10 @@ fn persist_to_layer_file(
     // (pl. hosszú rebuild), a hiba a hívónál WARN: a bejegyzés az
     // append logban marad, és a következő rebuild tükrözi.
     let _lock = FileLock::acquire(config)?;
+    // Layer name is caller-controlled: only known layers, no traversal.
+    if !crate::LAYER_NAMES.contains(&layer) {
+        return Err(format!("unknown layer: {layer}"));
+    }
     let layers_dir = Path::new(&config.paths.layers_dir);
     let file_path = layers_dir.join(format!("{}.txt", layer));
     let mut content = String::new();

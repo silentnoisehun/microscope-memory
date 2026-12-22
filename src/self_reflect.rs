@@ -60,7 +60,11 @@ impl ReflectionState {
     pub fn save(&self, output_dir: &Path) -> Result<(), String> {
         let path = output_dir.join("self_reflect.bin");
         let text_bytes = self.last_reflection_text.as_bytes();
-        let rlen = text_bytes.len().min(MAX_REFLECTION_BYTES) as u16;
+        let mut rlen_usize = text_bytes.len().min(MAX_REFLECTION_BYTES);
+        while rlen_usize > 0 && !self.last_reflection_text.is_char_boundary(rlen_usize) {
+            rlen_usize -= 1;
+        }
+        let rlen = rlen_usize as u16;
         let mut buf = Vec::with_capacity(22 + rlen as usize);
         buf.extend_from_slice(b"SELF");
         buf.extend_from_slice(&self.last_reflection_ms.to_le_bytes());

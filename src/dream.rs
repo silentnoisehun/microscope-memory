@@ -1121,7 +1121,13 @@ pub fn promote_recalled_blocks(
         if rec.energy >= promote_energy && rec.activation_count > 0 {
             // Epistemic gate (C4): Inference/Hypothesis without evidence cannot promote.
             let flags = headers[i * HEADER_SIZE + 49]; // byte 48+1: flags
+            if flags & crate::types::FLAG_REVERIE != 0 {
+                continue; // dream never promotes past reverie ceiling
+            }
             let class = crate::epistemic::class_of_flags(flags);
+            let atom_ledger =
+                crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+            let mut block_is_dream_or_inactive = false;
             let block_hash = {
                 // Read the block text from data.bin to compute its content hash.
                 let data_path = output_dir.join("data.bin");
@@ -1133,7 +1139,10 @@ pub fn promote_recalled_blocks(
                         let end = start.saturating_add(len).min(data.len());
                         if start < end {
                             let block = &data[start..end];
-                            crate::epistemic::content_hash(String::from_utf8_lossy(block).trim())
+                            let text = String::from_utf8_lossy(block);
+                            block_is_dream_or_inactive = crate::reverie::is_reverie_text(&text)
+                                || atom_ledger.is_inactive_text(&text);
+                            crate::epistemic::content_hash(text.trim())
                         } else {
                             0
                         }
@@ -1144,6 +1153,9 @@ pub fn promote_recalled_blocks(
                     0
                 }
             };
+            if block_is_dream_or_inactive {
+                continue;
+            }
             if let Err(_reason) = crate::epistemic::check_promotion_gate(&ledger, class, block_hash)
             {
                 // Gate blocked: log but do not promote.

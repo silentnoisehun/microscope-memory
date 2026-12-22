@@ -5444,7 +5444,15 @@ async fn async_main() {
             let reader = open_reader(&config);
             let append_path = Path::new(&config.paths.output_dir).join("append.bin");
             let appended = read_append_log(&append_path);
-            let results = microscope_memory::query::execute(&q, &reader, &appended);
+            let ledger = microscope_memory::memory_atom::AtomLedger::load(
+                &Path::new(&config.paths.output_dir).join("memory_atoms.bin"),
+            );
+            let results = microscope_memory::query::execute_with_ledger(
+                &q,
+                &reader,
+                &appended,
+                Some(&ledger),
+            );
 
             println!("{} '{}':", "MQL".cyan().bold(), mql);
             if results.is_empty() {

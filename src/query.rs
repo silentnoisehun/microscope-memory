@@ -150,6 +150,15 @@ pub struct QueryResult {
 
 /// Execute a parsed query against the reader and append log.
 pub fn execute(q: &Query, reader: &MicroscopeReader, appended: &[AppendEntry]) -> Vec<QueryResult> {
+    execute_with_ledger(q, reader, appended, None)
+}
+
+pub fn execute_with_ledger(
+    q: &Query,
+    reader: &MicroscopeReader,
+    appended: &[AppendEntry],
+    ledger: Option<&crate::memory_atom::AtomLedger>,
+) -> Vec<QueryResult> {
     let mut results = Vec::new();
 
     // Search main index
@@ -180,6 +189,15 @@ pub fn execute(q: &Query, reader: &MicroscopeReader, appended: &[AppendEntry]) -
             }
         }
 
+        if crate::reverie::is_reverie_block_text(&h, reader.text(i)) {
+            continue;
+        }
+        if ledger
+            .map(|l| l.is_inactive_text(reader.text(i)))
+            .unwrap_or(false)
+        {
+            continue;
+        }
         // Keyword match
         let text = reader.text(i).to_lowercase();
         let score = keyword_score(&text, &q.keywords, &q.op);
@@ -213,6 +231,15 @@ pub fn execute(q: &Query, reader: &MicroscopeReader, appended: &[AppendEntry]) -
             }
         }
 
+        if crate::reverie::is_reverie_entry(entry) {
+            continue;
+        }
+        if ledger
+            .map(|l| l.is_inactive_text(&entry.text))
+            .unwrap_or(false)
+        {
+            continue;
+        }
         let text = entry.text.to_lowercase();
         let score = keyword_score(&text, &q.keywords, &q.op);
         if score > 0.0 {

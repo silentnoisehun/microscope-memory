@@ -648,6 +648,7 @@ pub fn load_engine_strict(output_dir: &Path) -> Result<EnforcementEngine, String
         // the whole history with one fresh chunk on the next decision.
         // `load_engine` above already restored it when a state file
         // exists; restore here covers the state-less case (idempotent).
+        crate::genome_sign::verify_persisted_audit(output_dir, &chunks)?;
         engine.restore_audit(chunks);
     }
 
@@ -713,6 +714,7 @@ pub fn decide_daily_action(
     justification: Option<&str>,
 ) -> Result<Decision, String> {
     let mut engine = load_engine_strict(output_dir)?;
+    let old_len = engine.audit().len();
     let decision = engine.decide(event, justification);
     save_audit(output_dir, engine.audit())?;
     // Ha van aláírókulcs, a lánc újraaláírása, hogy a `genome verify`
@@ -720,7 +722,8 @@ pub fn decide_daily_action(
     // best-effort (kulcs nélkül semmi nem történik, új kulcs soha nem
     // generálódik magától). Ha a `MICROSCOPE_REQUIRE_SIGNED_AUDIT=1`
     // be van állítva, az aláíratlan vagy hibás lánc fail-closed hiba.
-    let sign_result = crate::genome_sign::maybe_resign_audit(output_dir, engine.audit());
+    let sign_result =
+        crate::genome_sign::maybe_resign_audit_append(output_dir, engine.audit(), old_len);
     enforce_signed_audit_policy(sign_result, require_signed_audit_from_env())?;
     Ok(decision)
 }

@@ -1586,7 +1586,10 @@ fn tool_mql_query(config: &Config, args: &Value) -> Result<String, String> {
     let appended = read_append_log(&append_path);
 
     let q = crate::query::parse(mql);
-    let results = crate::query::execute(&q, &reader, &appended);
+    let ledger = crate::memory_atom::AtomLedger::load(
+        &Path::new(&config.paths.output_dir).join("memory_atoms.bin"),
+    );
+    let results = crate::query::execute_with_ledger(&q, &reader, &appended, Some(&ledger));
 
     if results.is_empty() {
         return Ok(format!("MQL '{}': no results", mql));

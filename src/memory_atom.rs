@@ -260,29 +260,35 @@ fn redact_claim_tokens(text: &str, claim: &str) -> String {
     if wanted.is_empty() {
         return text.to_string();
     }
-    let mut out = text.to_string();
-    loop {
-        let tokens = claim_tokens(&out);
-        let mut replaced = false;
-        if tokens.len() >= wanted.len() {
-            for window in 0..=tokens.len() - wanted.len() {
-                if tokens[window..window + wanted.len()]
-                    .iter()
-                    .map(|(_, _, t)| t)
-                    .eq(wanted.iter())
-                {
-                    let begin = tokens[window].0;
-                    let end = tokens[window + wanted.len() - 1].1;
-                    out.replace_range(begin..end, "[visszavonva]");
-                    replaced = true;
-                    break;
-                }
-            }
-        }
-        if !replaced {
-            return out;
+    // Single forward pass over the original tokens: inserted markers
+    // are never rescanned, so a claim equal to the marker word
+    // ("visszavonva") cannot match its own replacement forever
+    // (GrapeShowerGel, 2026-12-22).
+    let tokens = claim_tokens(text);
+    if tokens.len() < wanted.len() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let mut window = 0usize;
+    while window + wanted.len() <= tokens.len() {
+        if tokens[window..window + wanted.len()]
+            .iter()
+            .map(|(_, _, t)| t)
+            .eq(wanted.iter())
+        {
+            let begin = tokens[window].0;
+            let end = tokens[window + wanted.len() - 1].1;
+            out.push_str(&text[cursor..begin]);
+            out.push_str("[visszavonva]");
+            cursor = end;
+            window += wanted.len();
+        } else {
+            window += 1;
         }
     }
+    out.push_str(&text[cursor..]);
+    out
 }
 
 /// A parsed atom ledger.
@@ -957,6 +963,21 @@ pub fn record_derived_from_texts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redaction_marker_word_itself_terminates() {
+        // GrapeShowerGel 2026-12-22: inactive claim "visszavonva"
+        // tokenizes back out of the "[visszavonva]" marker, so a
+        // rescan-from-zero loop grows brackets forever.
+        assert_eq!(
+            redact_claim_tokens("Ez visszavonva lett.", "visszavonva"),
+            "Ez [visszavonva] lett."
+        );
+        assert_eq!(
+            redact_claim_tokens("visszavonva és visszavonva", "visszavonva"),
+            "[visszavonva] és [visszavonva]"
+        );
+    }
 
     #[test]
     fn subject_normalization_is_stable() {

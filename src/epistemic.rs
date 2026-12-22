@@ -550,6 +550,8 @@ pub fn link_evidence(
     // Check 2: cosine similarity with claim text above threshold → self-echo.
     let is_new_source = compute_is_new_source(
         ledger,
+        audit,
+        claim_hash,
         support_hash,
         support_source,
         support_class,
@@ -566,12 +568,13 @@ pub fn link_evidence(
         support_source,
         now_ms,
     );
-    claim.support_count += 1;
-    claim.last_support_ms = now_ms;
-
+    // Detected echoes add no confidence weight (GrapeShowerGel
+    // 2026-12-22): support_count counts independent supports only.
     if is_new_source {
+        claim.support_count += 1;
         claim.distinct_sources += 1;
     }
+    claim.last_support_ms = now_ms;
 
     // Recompute confidence
     claim.confidence = confidence(claim, now_ms);
@@ -599,6 +602,8 @@ pub fn link_evidence(
 #[allow(clippy::too_many_arguments)]
 fn compute_is_new_source(
     ledger: &mut EvidenceLedger,
+    audit: &AuditChain,
+    claim_hash: u64,
     support_hash: u64,
     support_source: u64,
     support_class: EpistemicClass,
@@ -607,12 +612,24 @@ fn compute_is_new_source(
     claim_text: Option<&str>,
     provider: Option<&dyn crate::embeddings::EmbeddingProvider>,
 ) -> bool {
-    // Check 1: same source_id as an existing record → echo
-    let same_source = ledger
+    // Check 1: per-claim source independence. A source that already
+    // supported THIS claim (audit Link records), or authored it, is
+    // an echo — regardless of observation wording. The same source
+    // supporting a different claim is not an echo there.
+    let already_supported = audit.chunks.iter().any(|c| {
+        matches!(c.record.event, AuditEvent::Link)
+            && c.record.content_hash == claim_hash
+            && c.record.source_id == support_source
+            && c.record.delta > 0
+    });
+    // Claim record present at compute time pre-existed this link
+    // (it is created after), so same source = author self-support.
+    let author_echo = ledger
         .records
-        .get(&support_hash)
+        .get(&claim_hash)
         .map(|r| r.source_id == support_source)
         .unwrap_or(false);
+    let same_source = already_supported || author_echo;
 
     // Check 2: cosine similarity with claim text → self-echo
     let cosine_echo = match (support_text, claim_text, provider) {
@@ -858,8 +875,8 @@ mod tests {
             ds_after_second, 1,
             "C2 violated: same source should not increase distinct_sources"
         );
-        // support_count SHOULD increase (it's still a link)
-        assert_eq!(ledger.records[&claim_hash].support_count, 2);
+        // Echo adds no confidence weight: support_count stays 1.
+        assert_eq!(ledger.records[&claim_hash].support_count, 1);
     }
 
     #[test]
@@ -902,6 +919,58 @@ mod tests {
             ledger.records[&claim_hash].distinct_sources, 2,
             "different sources should increase distinct_sources"
         );
+    }
+
+    #[test]
+    fn c2_same_source_different_wording_and_cross_claim() {
+        let dir = tmp_dir();
+        let mut ledger = EvidenceLedger::load_or_init(dir.path());
+        let mut audit = AuditChain::load_or_init(dir.path());
+        let claim = content_hash("claim one");
+        link_evidence(
+            &mut ledger,
+            &mut audit,
+            claim,
+            content_hash("obs one"),
+            EpistemicClass::Observation,
+            0xAAAA,
+            ms(0),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        link_evidence(
+            &mut ledger,
+            &mut audit,
+            claim,
+            content_hash("obs two reworded"),
+            EpistemicClass::Observation,
+            0xAAAA,
+            ms(1),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ledger.records[&claim].distinct_sources, 1);
+        assert_eq!(ledger.records[&claim].support_count, 1);
+        // Same source + same obs for a different claim is not echo there.
+        let claim2 = content_hash("claim two");
+        link_evidence(
+            &mut ledger,
+            &mut audit,
+            claim2,
+            content_hash("obs one"),
+            EpistemicClass::Observation,
+            0xAAAA,
+            ms(2),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ledger.records[&claim2].distinct_sources, 1);
     }
 
     // ── C3: Support restriction ───────────────────────

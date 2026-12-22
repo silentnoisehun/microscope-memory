@@ -282,8 +282,8 @@ pub fn register_image(
         entries[idx].image_sha256 = Some(hash.clone());
         entries[idx].image_phash = Some(hash[..16].to_string());
         entries[idx].generator = generator.to_string();
-        let mut updated = entries[idx].clone();
-        updated.prompt = sanitize_prompt(prompt);
+        entries[idx].prompt = sanitize_prompt(prompt);
+        let updated = entries[idx].clone();
         save_entries(output_dir, &entries)?;
         // A reverie.txt-ben is jelezzük, hogy ehhez az álomhoz kép tartozik.
         let line = format!(

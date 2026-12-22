@@ -225,7 +225,7 @@ impl ArchetypeState {
                 project_id,
                 &statement,
                 crate::memory_atom::AtomKind::Observation,
-                &archetype.label,
+                "",
                 "archetype",
                 50,
                 &supports,

@@ -147,6 +147,16 @@ async fn api_key_auth(
             )
                 .into_response());
         }
+        // Per-user tokens are scoped to /v1/mobile/* only; unscoped
+        // and admin routes require the master X-API-Key.
+        let path = req.uri().path().to_string();
+        if !(path.starts_with("/v1/mobile/") || path.starts_with("/mobile/")) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "per-user token not allowed on this route; master key required",
+            )
+                .into_response());
+        }
         match verify_user_token(master, token) {
             Some(uid) => authed_user = Some(uid),
             None => {
@@ -161,7 +171,7 @@ async fn api_key_auth(
             .get(API_KEY_HEADER)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        if provided != master {
+        if !ct_eq(provided.as_bytes(), master.as_bytes()) {
             return Err((
                 StatusCode::UNAUTHORIZED,
                 "missing or invalid X-API-Key header",
@@ -903,7 +913,7 @@ fn recall_internal(
         let (raw_text, depth, layer, top_candidate) = match hit.id {
             crate::retrieval::MemoryId::Main(idx) => {
                 let h = reader.header(idx);
-                let text = reader.text(idx).to_string();
+                let text = hit.text.clone(); // redacted by retrieval
                 let layer = LAYER_NAMES
                     .get(h.layer_id as usize)
                     .copied()
@@ -929,7 +939,7 @@ fn recall_internal(
                         .unwrap_or("long_term")
                         .to_string();
                     (
-                        entry.text.clone(),
+                        hit.text.clone(),
                         4,
                         layer,
                         Some(crate::spine_bus::TopHit::new(
@@ -1238,6 +1248,15 @@ fn build_header_map(
     Ok(headers)
 }
 
+fn is_loopback_base(base: &str) -> bool {
+    let rest = base
+        .strip_prefix("http://")
+        .or_else(|| base.strip_prefix("https://"))
+        .unwrap_or("");
+    let host = rest.split(['/', ':']).next().unwrap_or("");
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
+}
+
 async fn call_provider(
     req: &MobileChatRequest,
     memory_context: &str,
@@ -1257,10 +1276,17 @@ async fn call_provider(
 
     let response_json: Value = match provider.as_str() {
         "ollama" => {
-            let api_base = req
-                .api_base
-                .clone()
-                .unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
+            // Caller api_base only to loopback (SSRF guard).
+            let api_base = match req.api_base.as_deref() {
+                None => "http://127.0.0.1:11434".to_string(),
+                Some(b) if is_loopback_base(b) => b.to_string(),
+                Some(_) => {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        "ollama api_base must be loopback".to_string(),
+                    ))
+                }
+            };
             let url = format!("{}/api/chat", api_base.trim_end_matches('/'));
             let payload = serde_json::json!({
                 "model": req.model,
@@ -1293,10 +1319,7 @@ async fn call_provider(
                 })?
         }
         "openai" => {
-            let api_base = req
-                .api_base
-                .clone()
-                .unwrap_or_else(|| "https://api.openai.com".to_string());
+            let api_base = "https://api.openai.com".to_string(); // fixed: server key never leaves to caller host
             let api_key = config.server.openai_api_key.as_ref().ok_or((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "OpenAI API key not configured on server".to_string(),
@@ -1343,19 +1366,25 @@ async fn call_provider(
                 })?
         }
         "gemini" => {
-            let api_base = req
-                .api_base
-                .clone()
-                .unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string());
+            let api_base = "https://generativelanguage.googleapis.com".to_string();
             let api_key = config.server.gemini_api_key.as_ref().ok_or((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Gemini API key not configured on server".to_string(),
             ))?;
             let url = format!(
-                "{}/v1beta/models/{}:generateContent?key={}",
+                "{}/v1beta/models/{}:generateContent",
                 api_base.trim_end_matches('/'),
-                req.model,
-                api_key
+                req.model
+            );
+            let mut headers = headers;
+            headers.insert(
+                HeaderName::from_static("x-goog-api-key"),
+                HeaderValue::from_str(api_key).map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Invalid Gemini api_key: {e}"),
+                    )
+                })?,
             );
             let payload = serde_json::json!({
                 "contents": [
@@ -1648,7 +1677,14 @@ async fn look_memory(
 ) -> Result<Json<Vec<LookResponse>>, (StatusCode, String)> {
     let reader = state.reader()?;
     let k = params.k.unwrap_or(10);
-    let results = reader.look(&state.config, params.x, params.y, params.z, params.zoom, k);
+    let results = reader.look(
+        &state.config,
+        params.x,
+        params.y,
+        params.z,
+        params.zoom.min(8),
+        k,
+    );
     let mut response = Vec::new();
     for (dist, idx, is_main) in &results {
         if !is_main {
@@ -1679,7 +1715,10 @@ async fn mql_query(
     let append_path = std::path::Path::new(&state.config.paths.output_dir).join("append.bin");
     let appended = crate::read_append_log(&append_path);
     let q = crate::query::parse(&params.mql);
-    let results = crate::query::execute(&q, &reader, &appended);
+    let ledger = crate::memory_atom::AtomLedger::load(
+        &std::path::Path::new(&state.config.paths.output_dir).join("memory_atoms.bin"),
+    );
+    let results = crate::query::execute_with_ledger(&q, &reader, &appended, Some(&ledger));
     let mut response = Vec::new();
     for r in &results {
         let (text, depth, layer) = if r.is_main {
@@ -2082,7 +2121,7 @@ mod tests {
         let token = user_token(master, "alice").unwrap();
         let state = state_with_key(Some(master));
         let app = Router::new()
-            .route("/whoami", get(whoami))
+            .route("/v1/mobile/whoami", get(whoami))
             .layer(middleware::from_fn_with_state(state.clone(), api_key_auth))
             .with_state(state);
 
@@ -2090,7 +2129,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/whoami")
+                    .uri("/v1/mobile/whoami")
                     .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
                     .body(Body::empty())
                     .unwrap(),
@@ -2106,7 +2145,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/whoami")
+                    .uri("/v1/mobile/whoami")
                     .header(
                         axum::http::header::AUTHORIZATION,
                         format!("Bearer {forged}"),
@@ -2121,7 +2160,7 @@ mod tests {
         let resp = app
             .oneshot(
                 Request::builder()
-                    .uri("/whoami")
+                    .uri("/v1/mobile/whoami")
                     .body(Body::empty())
                     .unwrap(),
             )

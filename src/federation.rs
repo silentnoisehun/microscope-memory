@@ -286,7 +286,10 @@ fn mql_single(
     let append_path = Path::new(&config.paths.output_dir).join("append.bin");
     let appended = read_append_log(&append_path);
     let q = crate::query::parse(mql);
-    let mut results = crate::query::execute(&q, &reader, &appended);
+    let ledger = crate::memory_atom::AtomLedger::load(
+        &Path::new(&config.paths.output_dir).join("memory_atoms.bin"),
+    );
+    let mut results = crate::query::execute_with_ledger(&q, &reader, &appended, Some(&ledger));
     results.truncate(k);
 
     results

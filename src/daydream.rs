@@ -55,6 +55,7 @@ pub fn daydream(config: &Config, seed: &str, steps: usize) -> Result<DaydreamRes
         total_emotion_shift: 0.0,
     };
 
+    let atom_ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
     let mut ring = crate::emotional_state::EmotionalStateRing::load_or_init(output_dir);
     // A daydream NEM írja a közös narrative.bin-t: a merengés
     // reverie-be kerül, külön álom-tárolóba (lásd reverie.rs).
@@ -88,7 +89,9 @@ pub fn daydream(config: &Config, seed: &str, steps: usize) -> Result<DaydreamRes
                 let hdr = reader.header(i as usize);
                 // Reverie-kizárás: a daydream seedje soha nem lehet álom-blokk,
                 // különben az álom visszacsorogna a merengés láncába.
-                if crate::reverie::is_reverie_text(reader.text(i as usize)) {
+                if crate::reverie::is_reverie_block_text(&hdr, reader.text(i as usize))
+                    || atom_ledger.is_inactive_text(reader.text(i as usize))
+                {
                     continue;
                 }
                 let dx = hdr.x - qx;

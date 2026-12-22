@@ -85,17 +85,33 @@ pub fn load_or_generate_key(output_dir: &Path) -> Result<SigningKey, String> {
         let mut seed = [0u8; 32];
         seed.copy_from_slice(&bytes);
         let key = SigningKey::from_bytes(&seed);
-        write_verifying_key(output_dir, &key.verifying_key())?;
+        if verifying_key_path(output_dir).exists() {
+            let stored = load_verifying_key(output_dir)?;
+            if stored.to_bytes() != key.verifying_key().to_bytes() {
+                return Err("signing key does not match stored verifying key".into());
+            }
+        } else {
+            write_verifying_key(output_dir, &key.verifying_key())?;
+        }
         return Ok(key);
     }
     let seed = random_seed()?;
     let key = SigningKey::from_bytes(&seed);
     std::fs::create_dir_all(output_dir).map_err(|e| format!("create output dir: {}", e))?;
-    std::fs::write(&key_path, seed).map_err(|e| format!("write {}: {}", SIGNING_KEY_FILE, e))?;
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(&key_path)
+            .map_err(|e| format!("create {}: {}", SIGNING_KEY_FILE, e))?;
+        f.write_all(&seed)
+            .map_err(|e| format!("write {}: {}", SIGNING_KEY_FILE, e))?;
     }
     write_verifying_key(output_dir, &key.verifying_key())?;
     Ok(key)
@@ -282,15 +298,71 @@ pub fn verify_audit(
 /// sidecar mentése. Nincs kulcs → `Ok(false)`, semmi nem történik
 /// (új kulcs soha nem generálódik magától). Az `enforce` parancsok
 /// hívják a `save_audit` után; a hiba itt nem rontja el a mentést.
+pub fn verify_persisted_audit(
+    output_dir: &Path,
+    chunks: &[crate::enforcement::AuditChunk],
+) -> Result<(), String> {
+    let has_sig = signatures_path(output_dir).exists();
+    let has_pub = verifying_key_path(output_dir).exists();
+    let has_key = signing_key_path(output_dir).exists();
+    if !has_sig && !has_pub && !has_key {
+        return Ok(()); // unsigned legacy
+    }
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    if !has_sig || !has_pub {
+        return Err("signed audit incomplete: signature/verifying key missing".into());
+    }
+    let sigs = load_signatures(output_dir)?;
+    if sigs.len() > chunks.len() {
+        return Err("audit chain truncated below signed length".into());
+    }
+    let vk = load_verifying_key(output_dir)?;
+    let report = verify_audit(&chunks[..sigs.len()], &sigs, &vk);
+    if !report.is_ok() {
+        return Err(format!(
+            "persisted audit signature check failed: {}",
+            report.summary()
+        ));
+    }
+    Ok(())
+}
+
 pub fn maybe_resign_audit(
     output_dir: &Path,
     chunks: &[crate::enforcement::AuditChunk],
 ) -> Result<bool, String> {
+    maybe_resign_audit_append(output_dir, chunks, chunks.len())
+}
+
+/// Resign after appending: `old_len` chunks existed (and were verified
+/// at load) before this append. Bootstrap signing is allowed only when
+/// the chain itself is new (`old_len == 0`); a missing sidecar over an
+/// existing chain fails closed instead of laundering it.
+pub fn maybe_resign_audit_append(
+    output_dir: &Path,
+    chunks: &[crate::enforcement::AuditChunk],
+    old_len: usize,
+) -> Result<bool, String> {
     if !signing_key_path(output_dir).exists() {
+        // Still fail closed if a signed chain was tampered with.
+        verify_persisted_audit(output_dir, chunks)?;
         return Ok(false);
     }
+    // Never launder: existing signatures must verify over the prefix,
+    // and only the unsigned suffix gets new signatures.
+    if old_len > 0 {
+        verify_persisted_audit(output_dir, &chunks[..old_len.min(chunks.len())])?;
+    }
+    let existing = if signatures_path(output_dir).exists() {
+        load_signatures(output_dir)?
+    } else {
+        Vec::new()
+    };
     let key = load_or_generate_key(output_dir)?;
-    let sigs = sign_audit(chunks, &key);
+    let mut sigs = existing;
+    sigs.extend(sign_audit(&chunks[sigs.len()..], &key));
     save_signatures(output_dir, &sigs)?;
     Ok(true)
 }
@@ -346,6 +418,24 @@ mod tests {
     }
 
     #[test]
+    fn resign_does_not_launder_forged_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = load_or_generate_key(dir.path()).unwrap();
+        let eng = engine_with_3_decisions();
+        save_signatures(dir.path(), &sign_audit(eng.audit(), &key)).unwrap();
+        // Forged self-consistent chain, old signatures untouched.
+        let mut forged = EnforcementEngine::new();
+        forged.decide(&event("mallory", "erase", "prod", 9), Some("forged"));
+        assert!(maybe_resign_audit(dir.path(), forged.audit()).is_err());
+        assert!(verify_persisted_audit(dir.path(), forged.audit()).is_err());
+        // Legit append still resigns suffix only.
+        let mut eng2 = engine_with_3_decisions();
+        eng2.decide(&event("mate", "store", "s", 10), None);
+        assert!(maybe_resign_audit(dir.path(), eng2.audit()).unwrap());
+        assert!(verify_persisted_audit(dir.path(), eng2.audit()).is_ok());
+    }
+
+    #[test]
     fn tampered_record_fails_chain_and_signature() {
         let dir = tempfile::tempdir().unwrap();
         let key = load_or_generate_key(dir.path()).unwrap();
@@ -393,9 +483,11 @@ mod tests {
         // maybe_resign kulcs nélkül: nem csinál semmit, nem hibázik.
         let eng = engine_with_3_decisions();
         assert!(!maybe_resign_audit(dir.path(), eng.audit()).unwrap());
-        // Kulcs generálása után viszont aláír.
-        let _ = load_or_generate_key(dir.path()).unwrap();
-        assert!(maybe_resign_audit(dir.path(), eng.audit()).unwrap());
+        // Kulcs után sem mos: hiányzó sidecar = fail-closed, bootstrap
+        // csak explicit genome sign úton.
+        let key = load_or_generate_key(dir.path()).unwrap();
+        assert!(maybe_resign_audit(dir.path(), eng.audit()).is_err());
+        save_signatures(dir.path(), &sign_audit(eng.audit(), &key)).unwrap();
         let vk = load_verifying_key(dir.path()).unwrap();
         let sigs = load_signatures(dir.path()).unwrap();
         assert!(verify_audit(eng.audit(), &sigs, &vk).is_ok());

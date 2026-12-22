@@ -1,0 +1,220 @@
+name: auto-publish
+
+# Automatic, idempotent publishing.
+# Trigger: a version bump merged to master (Cargo.toml + server.json together),
+# or a Hermes plugin change. Nothing is published while the Cargo version
+# already exists on crates.io, so ordinary master pushes are no-ops.
+# Manual runs are dry-run by default.
+
+"on":
+  push:
+    branches: [master]
+    paths:
+      - "Cargo.toml"
+      - "server.json"
+      - "integrations/hermes/**"
+      - ".github/workflows/auto-publish.yml"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run only (gate + validation, no publish)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-publish
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      crates_exists: ${{ steps.v.outputs.crates_exists }}
+      mcp_exists: ${{ steps.v.outputs.mcp_exists }}
+      publish_needed: ${{ steps.v.outputs.publish_needed }}
+      hermes_changed: ${{ steps.v.outputs.hermes_changed }}
+      hermes_version: ${{ steps.v.outputs.hermes_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: v
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+          server_version=$(python3 -c "import json;print(json.load(open('server.json'))['version'])")
+          pkg_version=$(python3 -c "import json;print(json.load(open('server.json'))['packages'][0]['version'])")
+          if [ "$version" != "$server_version" ] || [ "$version" != "$pkg_version" ]; then
+            echo "::error::Version mismatch Cargo=$version server.json=$server_version package=$pkg_version. Bump all three together."
+            exit 1
+          fi
+          code=$(curl -s -o /dev/null -w '%{http_code}' -A 'microscope-memory-auto-publish' \
+            "https://crates.io/api/v1/crates/microscope-memory/$version")
+          crates_exists=false; [ "$code" = "200" ] && crates_exists=true
+          mcp_exists=$(python3 - "$version" <<'PY'
+          import json,sys,urllib.request
+          v=sys.argv[1]
+          try:
+              req=urllib.request.Request(
+                "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.silentnoisehun/microscope-memory",
+                headers={"User-Agent":"microscope-memory-auto-publish"})
+              data=json.load(urllib.request.urlopen(req,timeout=20))
+              found=any(s.get("server",s).get("version")==v for s in data.get("servers",[]))
+              print("true" if found else "false")
+          except Exception:
+              print("false")
+          PY
+          )
+          hermes_changed=false
+          if git diff --name-only HEAD^ HEAD -- integrations/hermes | grep -q .; then
+            hermes_changed=true
+          fi
+          hermes_version=$(awk -F': ' '/^version:/{print $2; exit}' integrations/hermes/plugin.yaml)
+          publish_needed=false
+          if [ "$crates_exists" = "false" ] || [ "$mcp_exists" = "false" ]; then
+            publish_needed=true
+          fi
+          {
+            echo "version=$version"
+            echo "crates_exists=$crates_exists"
+            echo "mcp_exists=$mcp_exists"
+            echo "publish_needed=$publish_needed"
+            echo "hermes_changed=$hermes_changed"
+            echo "hermes_version=$hermes_version"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=$version crates_exists=$crates_exists mcp_exists=$mcp_exists publish_needed=$publish_needed hermes_changed=$hermes_changed"
+
+  gate:
+    needs: detect
+    if: needs.detect.outputs.publish_needed == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.98.1"
+          components: rustfmt, clippy
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests (lib + integration + feeling plane)
+        run: |
+          cargo test --lib --locked
+          cargo test --test integration --locked
+          cargo test --test feeling_plane --locked
+          cargo test --test cognitive_audit_gate --locked
+      - name: Embeddings (candle) feature compiles
+        run: cargo check --locked --features embeddings --bin microscope-mem
+      - name: Cargo publish dry-run
+        run: cargo publish --dry-run --locked
+      - name: Validate server.json
+        run: |
+          curl -sSL -o /tmp/mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.8/mcp-publisher_linux_amd64.tar.gz"
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp mcp-publisher
+          /tmp/mcp-publisher validate server.json
+
+  publish:
+    needs: [detect, gate]
+    if: >-
+      github.event_name == 'push' &&
+      needs.detect.outputs.publish_needed == 'true'
+    runs-on: ubuntu-latest
+    environment: Crates.io
+    permissions:
+      contents: write
+      id-token: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish to crates.io (only if this version is new)
+        if: needs.detect.outputs.crates_exists == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.TOKEN }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::error::Crates.io environment secret TOKEN is missing."
+            exit 1
+          fi
+          cargo publish --locked
+      - name: Publish to MCP Registry via GitHub OIDC (only if new)
+        if: needs.detect.outputs.mcp_exists == 'false'
+        run: |
+          curl -sSL -o /tmp/mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.8/mcp-publisher_linux_amd64.tar.gz"
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp mcp-publisher
+          /tmp/mcp-publisher validate server.json
+          /tmp/mcp-publisher login github-oidc
+          /tmp/mcp-publisher publish server.json
+      - name: Tag and dispatch binary release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/${{ github.repository }}/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+            echo "Tag v$VERSION already exists; skipping."
+          else
+            gh api "repos/${{ github.repository }}/git/refs" \
+              -f ref="refs/tags/v$VERSION" -f sha="${{ github.sha }}"
+            # workflow_dispatch is the documented exception: it runs even
+            # when dispatched with GITHUB_TOKEN, unlike tag-push triggers.
+            gh workflow run release.yml --ref "v$VERSION"
+          fi
+
+  hermes-pin:
+    needs: detect
+    if: github.event_name == 'push' && needs.detect.outputs.hermes_changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hermes catalog pin update (PR if token configured, else tracking issue)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HERMES_PR_TOKEN: ${{ secrets.HERMES_PR_TOKEN }}
+          SHA: ${{ github.sha }}
+          HERMES_VERSION: ${{ needs.detect.outputs.hermes_version }}
+        run: |
+          set -euo pipefail
+          if [ -n "${HERMES_PR_TOKEN:-}" ]; then
+            export GH_TOKEN="$HERMES_PR_TOKEN"
+            git clone --depth 1 https://github.com/silentnoisehun/hermes-agent.git /tmp/hermes-fork
+            cd /tmp/hermes-fork
+            git config user.name "microscope-auto-publish"
+            git config user.email "actions@users.noreply.github.com"
+            git checkout -B plugin-catalog/microscope
+            python3 - "$SHA" "$HERMES_VERSION" <<'PY'
+          import re,sys
+          sha,ver=sys.argv[1],sys.argv[2]
+          p="plugin-catalog/microscope.yaml"
+          s=open(p).read()
+          s=re.sub(r"(?m)^(\s*sha:\s*).*$", r"\g<1>"+sha, s)
+          s=re.sub(r"(?m)^(\s*version:\s*).*$", r'\g<1>"'+ver+'"', s)
+          open(p,"w").write(s)
+          PY
+            if git diff --quiet; then echo "Hermes pin already current."; exit 0; fi
+            git commit -am "chore(plugin-catalog): update microscope pin to $SHA"
+            git push -f origin plugin-catalog/microscope
+            gh pr create --repo NousResearch/hermes-agent \
+              --head silentnoisehun:plugin-catalog/microscope --base main \
+              --title "chore(plugin-catalog): update microscope memory provider pin" \
+              --body "Automated pin update to microscope-memory $SHA (plugin $HERMES_VERSION)." \
+              || echo "PR already open; branch updated."
+          else
+            title="Hermes catalog pin update needed: $SHA"
+            existing=$(gh issue list --repo "${{ github.repository }}" --search "$title in:title" --json number --jq 'length')
+            if [ "$existing" = "0" ]; then
+              gh issue create --repo "${{ github.repository }}" --title "$title" \
+                --body "integrations/hermes changed in $SHA (plugin $HERMES_VERSION). Update plugin-catalog/microscope.yaml in silentnoisehun/hermes-agent (sha + version) and open/refresh the PR to NousResearch/hermes-agent. Set the HERMES_PR_TOKEN secret to automate this fully."
+            fi
+          fi

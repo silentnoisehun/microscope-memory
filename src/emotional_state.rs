@@ -100,8 +100,8 @@ impl EmotionalStateRing {
         let age_days = age_ms as f32 / 86_400_000.0;
         let decay = (DECAY_PER_DAY * age_days).min(1.0);
         if decay > 0.0 {
-            for i in 0..21 {
-                self.current[i] *= 1.0 - decay;
+            for v in &mut self.current {
+                *v *= 1.0 - decay;
             }
         }
     }
@@ -164,9 +164,9 @@ impl EmotionalStateRing {
         }
         buf.extend_from_slice(&(self.head as u32).to_le_bytes());
         buf.extend_from_slice(&(self.count as u32).to_le_bytes());
-        for i in 0..RING_SIZE {
-            for j in 0..21 {
-                buf.extend_from_slice(&self.ring[i][j].to_le_bytes());
+        for row in &self.ring {
+            for v in row {
+                buf.extend_from_slice(&v.to_le_bytes());
             }
         }
         buf.extend_from_slice(&self.last_update.to_le_bytes());

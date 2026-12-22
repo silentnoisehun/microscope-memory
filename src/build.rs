@@ -1623,8 +1623,7 @@ fn apply_hebbian_deltas(
     let hdr_path = output_dir.join("microscope.bin");
     let mut data = fs::read(&hdr_path).map_err(|e| format!("read microscope.bin: {}", e))?;
 
-    for i in 0..block_count.min(hebb.activations.len()) {
-        let rec = &hebb.activations[i];
+    for (i, rec) in hebb.activations.iter().take(block_count).enumerate() {
         if rec.drift_x.abs() < 0.001 && rec.drift_y.abs() < 0.001 && rec.drift_z.abs() < 0.001 {
             continue;
         }

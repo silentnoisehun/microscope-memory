@@ -195,7 +195,18 @@ pub fn canonical_memory_text(text: &str) -> String {
 pub fn atom_text_matches(candidate: &str, atom_text: &str) -> bool {
     let candidate = canonical_memory_text(candidate);
     let atom_text = canonical_memory_text(atom_text);
-    candidate == atom_text || atom_text.starts_with(&candidate)
+    if candidate == atom_text {
+        return true;
+    }
+    // Prefix matching is only for a bounded core-memory snapshot: the
+    // snapshot cap is 500 bytes, so a truncated candidate is near that
+    // cap (a stripped `[sid-...]` marker can shave a few bytes more)
+    // and the full atom is longer than the cap.  An arbitrary short
+    // retrieved memory that merely happens to be a prefix of a longer
+    // compound claim must NOT match it (GrapeShowerGel, 2026-12-22):
+    // revoking the compound claim would otherwise silently hide the
+    // still-active short fact.
+    candidate.len() >= 480 && atom_text.len() > 500 && atom_text.starts_with(&candidate)
 }
 
 /// Build an atom id from project, subject and exact content.
@@ -207,6 +218,71 @@ pub fn atom_id(project_id: &[u8; 16], subject: &str, text: &str) -> [u8; 16] {
 pub fn subject_id(subject: &str) -> [u8; 16] {
     let normalized = normalize_subject(subject);
     sha16(&[b"subject", normalized.as_bytes()])
+}
+
+/// Token spans (byte start, byte end, lowercased token) of alphanumeric
+/// runs.  Matching on tokens makes redaction insensitive to case and
+/// punctuation drift while never matching inside a longer word.
+fn claim_tokens(text: &str) -> Vec<(usize, usize, String)> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            }
+        } else if let Some(begin) = start.take() {
+            tokens.push((
+                begin,
+                idx,
+                text[begin..idx]
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .collect(),
+            ));
+        }
+    }
+    if let Some(begin) = start {
+        tokens.push((
+            begin,
+            text.len(),
+            text[begin..].chars().flat_map(char::to_lowercase).collect(),
+        ));
+    }
+    tokens
+}
+
+/// Replace every token-sequence occurrence of `claim` in `text` with
+/// the visible marker.  Case and punctuation may drift between the
+/// recorded claim and its embedded copy; word boundaries may not.
+fn redact_claim_tokens(text: &str, claim: &str) -> String {
+    let wanted: Vec<String> = claim_tokens(claim).into_iter().map(|(_, _, t)| t).collect();
+    if wanted.is_empty() {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    loop {
+        let tokens = claim_tokens(&out);
+        let mut replaced = false;
+        if tokens.len() >= wanted.len() {
+            for window in 0..=tokens.len() - wanted.len() {
+                if tokens[window..window + wanted.len()]
+                    .iter()
+                    .map(|(_, _, t)| t)
+                    .eq(wanted.iter())
+                {
+                    let begin = tokens[window].0;
+                    let end = tokens[window + wanted.len() - 1].1;
+                    out.replace_range(begin..end, "[visszavonva]");
+                    replaced = true;
+                    break;
+                }
+            }
+        }
+        if !replaced {
+            return out;
+        }
+    }
 }
 
 /// A parsed atom ledger.
@@ -320,11 +396,45 @@ impl AtomLedger {
             })
     }
 
+    /// Ids revoked by an *effective* revocation.
+    ///
+    /// A revocation is effective when the revoking atom is not itself
+    /// revoked by a later revocation, and when it is not older than
+    /// the target's current version: re-asserting a value after it was
+    /// revoked reuses the deterministic id with a newer `created_ms`,
+    /// and the old revocation must not kill the new assertion.
+    /// Processing newest-first makes revoking a revocation undo it.
+    fn effectively_revoked_ids(&self) -> std::collections::HashSet<[u8; 16]> {
+        let mut revoked: std::collections::HashSet<[u8; 16]> = std::collections::HashSet::new();
+        let mut revocations: Vec<&MemoryAtom> = self
+            .atoms
+            .iter()
+            .filter(|atom| atom.relation == AtomRelation::Revokes)
+            .collect();
+        revocations.sort_by(|a, b| {
+            b.created_ms
+                .cmp(&a.created_ms)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        for atom in revocations {
+            if revoked.contains(&atom.id) {
+                continue;
+            }
+            if let Some(target) = self.get(&atom.relation_target) {
+                if atom.created_ms >= target.created_ms {
+                    revoked.insert(target.id);
+                }
+            }
+        }
+        revoked
+    }
+
     pub fn latest_for_subject(&self, subject: &str) -> Option<&MemoryAtom> {
         let sid = subject_id(subject);
+        let revoked = self.effectively_revoked_ids();
         self.atoms
             .iter()
-            .filter(|atom| atom.subject_id == sid)
+            .filter(|atom| atom.subject_id == sid && !revoked.contains(&atom.id))
             .max_by(|a, b| {
                 // Subject identity defines the current version.  Confidence is
                 // a trust signal for choosing between different memories, not
@@ -346,10 +456,15 @@ impl AtomLedger {
     /// recorded support is inactive, so revoking one source does not
     /// delete content another active source still supports.
     pub fn inactive_ids(&self) -> std::collections::HashSet<[u8; 16]> {
-        let mut inactive: std::collections::HashSet<[u8; 16]> = std::collections::HashSet::new();
+        // Relations are dated, not timeless (GrapeShowerGel,
+        // 2026-12-22): a revoked correction must not keep executing
+        // its Contradicts, and an older Supersedes/Revokes must not
+        // kill a newer re-assertion of the same deterministic id.
+        let revoked = self.effectively_revoked_ids();
+        let mut inactive: std::collections::HashSet<[u8; 16]> = revoked.clone();
         let mut latest_by_subject: HashMap<[u8; 16], &MemoryAtom> = HashMap::new();
         for atom in &self.atoms {
-            if atom.relation == AtomRelation::DerivedFrom {
+            if atom.relation == AtomRelation::DerivedFrom || revoked.contains(&atom.id) {
                 continue;
             }
             let replace = latest_by_subject
@@ -364,14 +479,28 @@ impl AtomLedger {
             }
         }
         for atom in &self.atoms {
+            if revoked.contains(&atom.id) {
+                // A revoked atom's relations no longer execute; in
+                // particular revoking a mistaken correction revives
+                // the original it contradicted.
+                continue;
+            }
             match atom.relation {
-                AtomRelation::Supersedes | AtomRelation::Revokes => {
-                    if self.get(&atom.relation_target).is_some() {
-                        inactive.insert(atom.relation_target);
+                AtomRelation::Supersedes => {
+                    if let Some(target) = self.get(&atom.relation_target) {
+                        if atom.created_ms >= target.created_ms {
+                            inactive.insert(target.id);
+                        }
                     }
+                }
+                AtomRelation::Revokes => {
+                    // Already seeded from effectively_revoked_ids().
                 }
                 AtomRelation::Contradicts => {
                     if let Some(target) = self.get(&atom.relation_target) {
+                        if atom.created_ms < target.created_ms {
+                            continue;
+                        }
                         if latest_by_subject
                             .get(&target.subject_id)
                             .map(|latest| latest.id != target.id)
@@ -456,19 +585,47 @@ impl AtomLedger {
     /// Whole-text inactivity is the caller's filter; this only redacts
     /// the embedded claim so the rest of the memory survives.
     pub fn redact_inactive_claims(&self, text: &str) -> String {
-        let mut out = text.to_string();
-        let mut claims: Vec<String> = self
-            .inactive_texts()
-            .into_iter()
-            .filter(|claim| claim.chars().count() >= 8 && out.contains(claim.as_str()))
-            .collect();
+        // Which claims are eligible for redaction in *this* text?
+        // When the text is a recorded derivative, only its own
+        // recorded supports (DerivedFrom provenance) are eligible, so
+        // a short revoked phrase cannot mangle an unrelated memory
+        // (GrapeShowerGel, 2026-12-22).  Legacy texts without
+        // provenance fall back to long inactive claims only.
+        let canonical = canonical_memory_text(text);
+        let inactive_ids = self.inactive_ids();
+        let mut provenance_supports: Vec<[u8; 16]> = Vec::new();
+        for atom in &self.atoms {
+            if atom.relation == AtomRelation::DerivedFrom
+                && (canonical_memory_text(&atom.text) == canonical
+                    || atom_text_matches(&canonical, &atom.text))
+            {
+                provenance_supports.push(atom.relation_target);
+            }
+        }
+        let mut claims: Vec<String> = if provenance_supports.is_empty() {
+            self.inactive_texts()
+                .into_iter()
+                .filter(|claim| claim.chars().count() >= 24)
+                .collect()
+        } else {
+            provenance_supports
+                .iter()
+                .filter(|id| inactive_ids.contains(*id))
+                .filter_map(|id| self.get(id))
+                .map(|atom| canonical_memory_text(&atom.text))
+                .filter(|claim| claim.chars().count() >= 8)
+                .collect()
+        };
+        claims.sort();
+        claims.dedup();
         // Longest first so a short claim cannot partially eat a longer one.
         claims.sort_by_key(|claim| std::cmp::Reverse(claim.len()));
+        let mut out = text.to_string();
         for claim in claims {
             if out.trim() == claim {
                 continue;
             }
-            out = out.replace(&claim, "[visszavonva]");
+            out = redact_claim_tokens(&out, &claim);
         }
         out
     }
@@ -1159,5 +1316,225 @@ mod tests {
         record_revocation(dir.path(), &project.0, beta, "test", "visszavonva").unwrap();
         let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
         assert!(ledger.is_inactive_text(summary));
+    }
+    #[test]
+    fn grape_short_prefix_fact_survives_revoked_compound_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let active = record_atom(
+            dir.path(),
+            &project.0,
+            "A telephely Baján van.",
+            AtomKind::Fact,
+            "telephely",
+            "test",
+            90,
+            None,
+        )
+        .unwrap();
+        let compound = record_atom(
+            dir.path(),
+            &project.0,
+            "A telephely Baján van. A nyitvatartás hétfőn 8 óra.",
+            AtomKind::Fact,
+            "telephely nyitvatartás",
+            "test",
+            40,
+            None,
+        )
+        .unwrap();
+        record_revocation(dir.path(), &project.0, compound.id, "test", "téves").unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert!(!ledger.is_inactive_text("A telephely Baján van."));
+        assert_eq!(
+            ledger.confidence_for_text("A telephely Baján van."),
+            Some(active.confidence)
+        );
+    }
+
+    #[test]
+    fn grape_revoking_mistaken_correction_restores_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let a = record_atom(
+            dir.path(),
+            &project.0,
+            "Rust",
+            AtomKind::Fact,
+            "lang",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        let b = record_atom(
+            dir.path(),
+            &project.0,
+            "Python",
+            AtomKind::Correction,
+            "lang",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        record_revocation(dir.path(), &project.0, b.id, "test", "téves korrekció").unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert!(
+            !ledger.inactive_ids().contains(&a.id),
+            "original must revive"
+        );
+        assert!(ledger.inactive_ids().contains(&b.id));
+        assert_eq!(ledger.latest_for_subject("lang").map(|x| x.id), Some(a.id));
+    }
+
+    #[test]
+    fn grape_reasserted_value_survives_older_supersede_and_revocation() {
+        // A -> B supersedes A -> A re-asserted
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let a = record_atom(
+            dir.path(),
+            &project.0,
+            "Rust",
+            AtomKind::Fact,
+            "lang",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        let b = record_atom(
+            dir.path(),
+            &project.0,
+            "Python",
+            AtomKind::Correction,
+            "lang",
+            "test",
+            80,
+            Some(a.id),
+        )
+        .unwrap();
+        let a2 = record_atom(
+            dir.path(),
+            &project.0,
+            "Rust",
+            AtomKind::Correction,
+            "lang",
+            "test",
+            85,
+            None,
+        )
+        .unwrap();
+        assert_eq!(a.id, a2.id);
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert!(
+            !ledger.inactive_ids().contains(&a.id),
+            "re-asserted A must live"
+        );
+        assert!(ledger.inactive_ids().contains(&b.id), "B must be inactive");
+
+        // Revoke A -> A re-asserted
+        let dir2 = tempfile::tempdir().unwrap();
+        let a = record_atom(
+            dir2.path(),
+            &project.0,
+            "Rust",
+            AtomKind::Fact,
+            "lang",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        record_revocation(dir2.path(), &project.0, a.id, "test", "téves").unwrap();
+        record_atom(
+            dir2.path(),
+            &project.0,
+            "Rust",
+            AtomKind::Correction,
+            "lang",
+            "test",
+            85,
+            None,
+        )
+        .unwrap();
+        let ledger = AtomLedger::load(&dir2.path().join("memory_atoms.bin"));
+        assert!(
+            !ledger.inactive_ids().contains(&a.id),
+            "re-asserted after revocation must live"
+        );
+    }
+
+    #[test]
+    fn grape_redaction_handles_case_punctuation_drift_in_provenance_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let wrong = record_atom(
+            dir.path(),
+            &project.0,
+            "A raktár címe Régi utca 1.",
+            AtomKind::Fact,
+            "raktár címe",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        let right = record_atom(
+            dir.path(),
+            &project.0,
+            "A telephely Baján van.",
+            AtomKind::Fact,
+            "telephely",
+            "test",
+            90,
+            None,
+        )
+        .unwrap();
+        // Lowercase first letter, dropped final period on the embedded claim.
+        let summary = "Összefoglaló: a raktár címe Régi utca 1 és a telephely Baján van.";
+        record_derived(
+            dir.path(),
+            &project.0,
+            summary,
+            AtomKind::Observation,
+            "összefoglaló",
+            "test",
+            70,
+            &[wrong.id, right.id],
+        )
+        .unwrap();
+        record_revocation(dir.path(), &project.0, wrong.id, "test", "téves cím").unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        let redacted = ledger.redact_inactive_claims(summary);
+        assert!(!redacted.contains("Régi utca"), "redacted: {redacted}");
+        assert!(redacted.contains("[visszavonva]"));
+        assert!(redacted.contains("telephely Baján van"));
+    }
+
+    #[test]
+    fn grape_redaction_does_not_mangle_unrelated_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let wrong = record_atom(
+            dir.path(),
+            &project.0,
+            "Nyitvatartás 8 óra",
+            AtomKind::Fact,
+            "nyitvatartás",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        record_revocation(dir.path(), &project.0, wrong.id, "test", "téves").unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        // Unrelated memory merely containing the short phrase as substring
+        // of a longer, different statement, with no provenance link.
+        let unrelated = "A Nyitvatartás 8 órakor kezdődik a szomszéd boltban is.";
+        assert_eq!(ledger.redact_inactive_claims(unrelated), unrelated);
+        let unrelated2 = "Emlékeztető: Nyitvatartás 8 óra múlva zár a könyvtár.";
+        assert_eq!(ledger.redact_inactive_claims(unrelated2), unrelated2);
     }
 }

@@ -362,6 +362,16 @@ pub fn build_with_config(
     // newer active atom, must not reappear in the active core-memory view.
     let atom_ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
     candidates.retain(|candidate| !atom_ledger.is_inactive_text(&candidate.text));
+    // Confidence and hash are looked up on the ORIGINAL text, before
+    // redaction mutates it: a redacted surviving summary must keep
+    // its confidence instead of dropping to None (GrapeShowerGel,
+    // 2026-12-22).
+    for candidate in &mut candidates {
+        let hash = crate::epistemic::content_hash(&candidate.text);
+        candidate.confidence = atom_ledger
+            .confidence_for_text(&candidate.text)
+            .or_else(|| ledger.records.get(&hash).map(|record| record.confidence));
+    }
     // A surviving summary may still embed a revoked claim next to
     // independent content: redact the claim, keep the memory.
     for candidate in &mut candidates {
@@ -370,12 +380,6 @@ pub fn build_with_config(
     // Reverie (álom) soha nem core-emlék: explicit kizárás, nem csak
     // az imp-szabályra hagyatkozva (védelem mélységben).
     candidates.retain(|candidate| !crate::reverie::is_reverie_text(&candidate.text));
-    for candidate in &mut candidates {
-        let hash = crate::epistemic::content_hash(&candidate.text);
-        candidate.confidence = atom_ledger
-            .confidence_for_text(&candidate.text)
-            .or_else(|| ledger.records.get(&hash).map(|record| record.confidence));
-    }
     let identity_layer_id = crate::layer_to_id("identity");
     let collect_identity_fallback = |existing: &[CoreMemory]| -> Vec<CoreMemory> {
         // Lived-strength signals for the fallback ranking (see
@@ -421,6 +425,10 @@ pub fn build_with_config(
             // importance and atom confidence are their only signals.
             let confidence = atom_ledger.confidence_for_text(&text);
             let score = identity_strength_score(e.importance, 0, 0, 0.0, confidence, &text);
+            // Same redaction path as the main core: a surviving
+            // multi-support identity summary must not leak an
+            // embedded revoked claim (GrapeShowerGel, 2026-12-22).
+            let text = atom_ledger.redact_inactive_claims(&text);
             fb.push((
                 CoreMemory {
                     text,
@@ -463,6 +471,7 @@ pub fn build_with_config(
                     continue;
                 }
                 let confidence = atom_ledger.confidence_for_text(&text);
+                let redacted_text = atom_ledger.redact_inactive_claims(&text);
                 let score = identity_strength_score(
                     header.importance,
                     hebbian
@@ -480,7 +489,7 @@ pub fn build_with_config(
                 );
                 fb.push((
                     CoreMemory {
-                        text,
+                        text: redacted_text,
                         layer: "identity".to_string(),
                         importance: header.importance,
                         depth: 3,

@@ -131,9 +131,24 @@ pub fn rank_distance_from_score(
 }
 
 /// Apply a positive cognitive boost without collapsing distinct ranks to zero.
+///
+/// The hybrid distance can go negative — the semantic term subtracts from
+/// a near-zero lexical/spatial base — and plain `distance / (1 + boost)`
+/// would then move a boosted hit *toward* zero, i.e. rank it worse
+/// (certXiv v3 referee, 2026-12-23: the often-recalled memory was pushed
+/// back, not forward). So a negative distance is multiplied instead,
+/// mirroring `apply_layer_weight`: -0.5 with boost 0.5 becomes -0.75,
+/// still better. Positive distances keep the shipped formula exactly,
+/// zero stays zero, and a uniform boost is monotone across the sign
+/// boundary, so a uniformly boosted corpus keeps its order.
 #[inline]
 pub fn apply_boost(distance: f32, boost: f32) -> f32 {
-    distance / (1.0 + boost.max(0.0))
+    let factor = 1.0 + boost.max(0.0);
+    if distance >= 0.0 {
+        distance / factor
+    } else {
+        distance * factor
+    }
 }
 
 /// Apply the predictive-cache and thought-pattern boosts to ranked
@@ -184,7 +199,9 @@ pub fn apply_predict_pattern_boosts(
 /// stands behind them. C1: recall frequency never affects this.
 #[inline]
 pub fn apply_confidence_boost(distance: f32, confidence: u8) -> f32 {
-    distance / (1.0 + (confidence as f32 * 0.001))
+    // Through apply_boost so a negative hybrid distance improves too
+    // instead of being divided toward zero.
+    apply_boost(distance, confidence as f32 * 0.001)
 }
 
 /// Apply a recall-frequency boost to the rank distance.
@@ -208,7 +225,10 @@ pub fn apply_access_boost(distance: f32, count: u32, max_boost: f32) -> f32 {
         return distance;
     }
     let boost = cap * ((1.0 + count as f32).ln() / 6.0f32.ln()).min(1.0);
-    distance / (1.0 + boost)
+    // Through apply_boost so a negative hybrid distance improves too
+    // instead of being divided toward zero (the referee's exact case:
+    // the often-recalled memory must move forward, never back).
+    apply_boost(distance, boost)
 }
 
 /// Length prior for ranking (2026-12-14, weekly-report diagnosis).
@@ -432,6 +452,65 @@ mod tests {
     #[test]
     fn boosts_preserve_existing_order() {
         assert!(apply_boost(0.2, 0.5) < apply_boost(0.4, 0.5));
+    }
+
+    #[test]
+    fn every_boost_improves_rank_for_negative_distances_too() {
+        // certXiv v3 referee (2026-12-23): the hybrid distance can go
+        // negative (semantic term), and plain `distance / (1 + boost)`
+        // then moves a boosted hit *toward* zero — the often-recalled
+        // memory ranked worse, not better. Every boost path must move
+        // the distance down (better) whatever its sign, and keep the
+        // exact positive-distance formula existing measurements used.
+        for d in [0.9f32, 0.0, -0.5, -2.0] {
+            assert!(
+                apply_boost(d, 0.5) <= d,
+                "apply_boost({d}) must not worsen rank"
+            );
+            assert!(
+                apply_confidence_boost(d, 100) <= d,
+                "confidence boost({d}) must not worsen rank"
+            );
+            assert!(
+                apply_access_boost(d, 5, 0.10) <= d,
+                "access boost({d}) must not worsen rank"
+            );
+        }
+        // Strict improvement away from zero, identity at zero / no boost.
+        assert!(apply_boost(-0.5, 0.5) < -0.5);
+        assert!(apply_confidence_boost(-0.5, 100) < -0.5);
+        assert!(apply_access_boost(-0.5, 5, 0.10) < -0.5);
+        assert_eq!(apply_boost(0.0, 0.5), 0.0);
+        assert_eq!(apply_boost(-0.5, 0.0), -0.5);
+        assert_eq!(apply_access_boost(-0.5, 0, 0.10), -0.5);
+        // Positive distances keep the shipped formula bit-for-bit.
+        assert_eq!(apply_boost(0.9, 0.5), 0.9 / 1.5);
+        assert_eq!(apply_confidence_boost(0.9, 100), 0.9 / 1.1);
+        assert!((apply_access_boost(0.9, 5, 0.10) - 0.9 / 1.10).abs() < 1e-6);
+        // A uniform boost is monotone across the sign boundary, so a
+        // corpus boosted uniformly keeps its order.
+        let ordered = [-2.0f32, -0.5, 0.0, 0.2, 0.9];
+        for pair in ordered.windows(2) {
+            assert!(apply_boost(pair[0], 0.5) < apply_boost(pair[1], 0.5));
+            assert!(apply_access_boost(pair[0], 5, 0.10) < apply_access_boost(pair[1], 5, 0.10));
+        }
+        // Predict/pattern path inherits the fix through apply_boost.
+        use std::collections::{HashMap, HashSet};
+        let cached: HashSet<u32> = [1].into_iter().collect();
+        let pattern: HashMap<u32, f32> = [(2, 0.75)].into_iter().collect();
+        let mut results = vec![(-0.5f32, 1usize, true), (-0.5, 2, true), (-0.5, 3, true)];
+        apply_predict_pattern_boosts(&mut results, Some((&cached, 0.15)), &pattern, 2.0);
+        assert!(
+            results[0].0 < -0.5,
+            "predict boost inverted: {}",
+            results[0].0
+        );
+        assert!(
+            results[1].0 < -0.5,
+            "pattern boost inverted: {}",
+            results[1].0
+        );
+        assert_eq!(results[2].0, -0.5);
     }
 
     #[test]

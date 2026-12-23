@@ -10,6 +10,7 @@ import json, os, shutil, subprocess, tarfile, time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from .client import child_env, resolve_home, saved_choices, MODEL_REVISION
 
 DEFAULT_SCHEDULE = {
     "heartbeat_seconds": 900,        # 15 min: health + status pulse
@@ -39,6 +40,11 @@ class LivingConfig:
             data = json.loads(p.read_text(encoding="utf-8"))
             cfg = cls(binary=data.get("binary", ""), home=data.get("home", ""))
             cfg.schedule.update(data.get("schedule", {}))
+            # microscope.json (hermes memory setup) is flat: schedule keys
+            # sit beside binary/home instead of under "schedule".
+            for key in DEFAULT_SCHEDULE:
+                if key in data:
+                    cfg.schedule[key] = data[key]
             cfg.enabled.update(data.get("enabled", {}))
             return cfg
         return cls()
@@ -54,8 +60,8 @@ class LivingMemory:
         self.config = config or LivingConfig()
         self.binary = binary or self.config.binary or os.environ.get("MICROSCOPE_BIN") \
             or shutil.which("microscope-mem") or ""
-        self.home = Path(home or self.config.home or os.environ.get("MICROSCOPE_HOME")
-                         or Path.home() / ".microscope-hermes").expanduser()
+        self.home = resolve_home(home or self.config.home or None,
+                                 saved=saved_choices())
         self._runner = runner  # injectable for tests: fn(argv, env) -> (rc, out)
         self.state_path = self.home / "living-state.json"
 
@@ -69,7 +75,7 @@ class LivingMemory:
                 f'[paths]\nlayers_dir = "{self.home}/layers"\n'
                 f'output_dir = "{self.home}/output"\ntemp_dir = "{self.home}/tmp"\n'
                 '[embedding]\nprovider = "candle"\n'
-                'model = "sentence-transformers/all-MiniLM-L6-v2"\ndim = 384\nmax_depth = 5\n'
+                f'model = "sentence-transformers/all-MiniLM-L6-v2"\nmodel_revision = "{MODEL_REVISION}"\ndim = 384\nmax_depth = 5\n'
                 '[hooks]\nenabled = true\nread_only = false\nwrite_enabled = true\nmin_importance = 5\n',
                 encoding="utf-8")
         self.assert_candle(cfg)
@@ -84,7 +90,8 @@ class LivingMemory:
                 "with embeddings off/mock/silent fallback. Fix config.toml.")
 
     def env(self):
-        return dict(os.environ, MICROSCOPE_CONFIG=str(self.home / "config.toml"))
+        # Same small environment as the MCP client: Hermes keys stay out.
+        return child_env(self.home / "config.toml")
 
     def run_cmd(self, *args, timeout=300):
         if self._runner:
@@ -199,11 +206,30 @@ class LivingMemory:
         return {"ran": ran, "plan": plan}
 
     # -- backup / restore / export ------------------------------------------
+    @staticmethod
+    def _unique(path):
+        """Never overwrite an existing archive: add -2, -3, ... instead."""
+        if not path.exists():
+            return path
+        stem = path.name
+        for suffix in (".tar.gz", ".mscope"):
+            if stem.endswith(suffix):
+                stem, ext = stem[:-len(suffix)], suffix
+                break
+        else:
+            stem, ext = path.stem, path.suffix
+        n = 2
+        while True:
+            candidate = path.parent / f"{stem}-{n}{ext}"
+            if not candidate.exists():
+                return candidate
+            n += 1
+
     def backup(self, dest=None):
         self.ensure_home()
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        dest = Path(dest).expanduser() if dest else \
-            self.home / "backups" / f"microscope-home-{stamp}.tar.gz"
+        dest = Path(dest).expanduser() if dest else self._unique(
+            self.home / "backups" / f"microscope-home-{stamp}.tar.gz")
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tarfile.open(dest, "w:gz") as tar:
             for name in ("config.toml", "layers", "output", "living-state.json"):
@@ -237,8 +263,8 @@ class LivingMemory:
         """Native .mscope export via the binary."""
         self.ensure_home()
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        dest = Path(dest).expanduser() if dest else \
-            self.home / "exports" / f"microscope-{stamp}.mscope"
+        dest = Path(dest).expanduser() if dest else self._unique(
+            self.home / "exports" / f"microscope-{stamp}.mscope")
         dest.parent.mkdir(parents=True, exist_ok=True)
         rc, out = self.run_cmd("export", str(dest))
         if rc != 0:

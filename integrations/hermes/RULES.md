@@ -93,6 +93,8 @@ backup) keeps the home alive between conversations. Its limits:
 - Private pair conversations belong to the pair. Do not export, quote, or
   summarise them to third parties.
 - Local only: binary, home, and candle embeddings stay on the machine.
+  The one exception is the first-use download of the pinned embedding
+  model from Hugging Face (see README); memory content never leaves.
   Embeddings are mandatory candle — never off, never mock, never a silent
   fallback. A config without candle is refused, not repaired quietly.
 

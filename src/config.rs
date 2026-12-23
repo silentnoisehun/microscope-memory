@@ -295,6 +295,12 @@ pub struct Embedding {
     pub provider: String,
     #[serde(default = "default_model")]
     pub model: String,
+    /// Pinned Hugging Face revision for the embedding model download.
+    /// `None` means: use the built-in pin for the default model, so a
+    /// moving upstream `main` never silently changes the semantic space
+    /// under a living home.
+    #[serde(default)]
+    pub model_revision: Option<String>,
     #[serde(default = "default_dim")]
     pub dim: usize,
     #[serde(default = "default_max_depth")]
@@ -367,6 +373,7 @@ impl Default for Embedding {
         Self {
             provider: default_provider(),
             model: default_model(),
+            model_revision: None,
             dim: default_dim(),
             max_depth: default_max_depth(),
             onnx_model_path: None,

@@ -95,8 +95,11 @@ cache_ttl_secs = 300
 # (hash-based, tests only — never a default, never a silent fallback).
 provider = "candle"
 
-# Model name (for candle/onnx providers)
+# Model name (for candle/onnx providers). First use downloads it from
+# Hugging Face; model_revision pins that download to a fixed version
+# (omit it and the built-in pin for the default model applies).
 model = "sentence-transformers/all-MiniLM-L6-v2"
+model_revision = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
 
 # Embedding dimension
 dim = 384

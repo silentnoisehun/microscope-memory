@@ -28,6 +28,49 @@ pub trait EmbeddingProvider: Send + Sync {
 /// both are 384-dimensional MiniLM vectors.
 pub const ENCODER_REVISION: &str = "bert-mean-pool-special-excluded-v2";
 
+/// Pinned Hugging Face revision of the default candle model. First use
+/// downloads tokenizer/weights/config from Hugging Face; pinning the
+/// revision means that download is a fixed version, never moving `main`.
+pub const DEFAULT_MODEL_ID: &str = "sentence-transformers/all-MiniLM-L6-v2";
+pub const DEFAULT_MODEL_REVISION: &str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41";
+
+/// Built-in pin for a model id, if one is known.
+pub fn pinned_model_revision(model_id: &str) -> Option<&'static str> {
+    match model_id {
+        DEFAULT_MODEL_ID => Some(DEFAULT_MODEL_REVISION),
+        _ => None,
+    }
+}
+
+/// Effective revision: explicit config wins, else the built-in pin.
+pub fn effective_model_revision<'a>(
+    model_id: &str,
+    configured: Option<&'a str>,
+) -> Option<&'a str> {
+    configured
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .or_else(|| pinned_model_revision(model_id))
+}
+
+/// A revision becomes a URL segment and a cache directory name, so it
+/// must be a plain token: no path separators, no traversal.
+pub fn valid_model_revision(revision: &str) -> bool {
+    !revision.is_empty()
+        && revision.len() <= 128
+        && revision
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !revision.contains("..")
+}
+
+pub fn hf_resolve_url(model_id: &str, revision: &str, filename: &str) -> String {
+    format!(
+        "https://huggingface.co/{}/resolve/{}/{}",
+        model_id, revision, filename
+    )
+}
+
 pub fn provider_fingerprint(provider: &str, model: &str) -> u64 {
     provider_fingerprint_with_revision(provider, model, ENCODER_REVISION)
 }
@@ -474,26 +517,35 @@ pub fn with_cached_provider<R>(
     idx_dim: usize,
     f: impl FnOnce(&dyn EmbeddingProvider) -> R,
 ) -> R {
-    type Cache = (String, String, usize, Box<dyn EmbeddingProvider>);
+    type Cache = (
+        String,
+        String,
+        Option<String>,
+        usize,
+        Box<dyn EmbeddingProvider>,
+    );
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<Cache>>> = std::sync::OnceLock::new();
     let mut guard = CACHE
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let rebuild = match guard.as_ref() {
-        Some((p, m, d, _)) => (p, m, d) != (&cfg.provider, &cfg.model, &idx_dim),
+        Some((p, m, r, d, _)) => {
+            (p, m, r, d) != (&cfg.provider, &cfg.model, &cfg.model_revision, &idx_dim)
+        }
         None => true,
     };
     if rebuild {
         *guard = Some((
             cfg.provider.clone(),
             cfg.model.clone(),
+            cfg.model_revision.clone(),
             idx_dim,
             provider_from_config(cfg, idx_dim),
         ));
     }
     match guard.as_ref() {
-        Some((_, _, _, provider)) => f(provider.as_ref()),
+        Some((_, _, _, _, provider)) => f(provider.as_ref()),
         None => unreachable!("the provider was installed above"),
     }
 }
@@ -525,7 +577,10 @@ pub fn provider_from_config(
         "candle" => {
             #[cfg(feature = "embeddings")]
             {
-                match CandleEmbeddingProvider::new(&cfg.model) {
+                match CandleEmbeddingProvider::with_revision(
+                    &cfg.model,
+                    cfg.model_revision.as_deref(),
+                ) {
                     Ok(p) => Box::new(p),
                     Err(e) => {
                         // A silent fallback to the hash-based mock provider
@@ -567,6 +622,7 @@ pub fn provider_from_config(
                 // Config is loaded from the model's config.json on first use.
                 match CandleEmbeddingProvider::with_config(
                     "BAAI/bge-small-en-v1.5",
+                    cfg.model_revision.as_deref(),
                     None,
                     384,
                     cfg.use_gpu,
@@ -663,16 +719,29 @@ fn hf_hub_cache_dir() -> std::path::PathBuf {
 #[cfg(feature = "embeddings")]
 fn resolve_hf_model_file(
     model_id: &str,
+    revision: Option<&str>,
     filename: &str,
 ) -> Result<std::path::PathBuf, EmbeddingError> {
+    let revision = effective_model_revision(model_id, revision);
+    if let Some(rev) = revision {
+        if !valid_model_revision(rev) {
+            return Err(EmbeddingError::ApiError(format!(
+                "invalid embedding model_revision '{}': plain token only",
+                rev
+            )));
+        }
+    }
+    // Pinned revision downloads/reads exactly that snapshot; unpinned
+    // models keep the historical `main` behaviour.
+    let revision_name = revision.unwrap_or("main");
     let cache_dir = hf_hub_cache_dir();
     let repo_dir = cache_dir.join(format!("models--{}", model_id.replace('/', "--")));
     let snapshots_dir = repo_dir.join("snapshots");
 
-    // 1. Check `refs/main` snapshot if present (standard hf-hub / Python layout).
-    if let Ok(rev) = std::fs::read_to_string(repo_dir.join("refs").join("main")) {
+    // 1. Check `refs/<revision>` snapshot if present (hf-hub layout).
+    if let Ok(rev) = std::fs::read_to_string(repo_dir.join("refs").join(revision_name)) {
         let rev = rev.trim();
-        if !rev.is_empty() {
+        if !rev.is_empty() && valid_model_revision(rev) {
             let candidate = snapshots_dir.join(rev).join(filename);
             if candidate.is_file() {
                 return Ok(candidate);
@@ -680,32 +749,33 @@ fn resolve_hf_model_file(
         }
     }
 
-    // 2. Check `snapshots/main/<file>` or any existing snapshot directory.
-    let main_dir = snapshots_dir.join("main");
+    // 2. The pinned snapshot directory itself. Any other snapshot is a
+    // different model version and must not be substituted silently.
+    let main_dir = snapshots_dir.join(revision_name);
     let main_candidate = main_dir.join(filename);
     if main_candidate.is_file() {
         return Ok(main_candidate);
     }
-    if let Ok(entries) = std::fs::read_dir(&snapshots_dir) {
-        for entry in entries.flatten() {
-            let candidate = entry.path().join(filename);
-            if candidate.is_file() {
-                return Ok(candidate);
+    if revision.is_none() {
+        if let Ok(entries) = std::fs::read_dir(&snapshots_dir) {
+            for entry in entries.flatten() {
+                let candidate = entry.path().join(filename);
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
             }
         }
     }
 
     // 3. Download via rustls-backed reqwest (no OpenSSL dependency).
-    let url = format!(
-        "https://huggingface.co/{}/resolve/main/{}",
-        model_id, filename
-    );
+    let url = hf_resolve_url(model_id, revision_name, filename);
     let manual_hint = || {
         format!(
             "If offline or behind a firewall, manually download tokenizer.json, \
-             model.safetensors, and config.json from https://huggingface.co/{}/tree/main \
+             model.safetensors, and config.json from https://huggingface.co/{}/tree/{} \
              and place them in: {}",
             model_id,
+            revision_name,
             main_dir.display()
         )
     };
@@ -800,12 +870,17 @@ impl CandleEmbeddingProvider {
         // index rejects any vector whose length differs from `dim`, so a
         // 384-dim model such as all-MiniLM-L6-v2 stored zero vectors while the
         // build still reported success.
-        Self::with_config(model_id, None, 0, false)
+        Self::with_config(model_id, None, None, 0, false)
+    }
+
+    pub fn with_revision(model_id: &str, revision: Option<&str>) -> Result<Self, EmbeddingError> {
+        Self::with_config(model_id, revision, None, 0, false)
     }
 
     /// Create with explicit BERT config (for non-standard models like bge-small).
     pub fn with_config(
         model_id: &str,
+        revision: Option<&str>,
         config_override: Option<candle_transformers::models::bert::Config>,
         dim_override: usize,
         use_gpu: bool,
@@ -829,12 +904,12 @@ impl CandleEmbeddingProvider {
         };
 
         // Load tokenizer
-        let tokenizer_path = resolve_hf_model_file(model_id, "tokenizer.json")?;
+        let tokenizer_path = resolve_hf_model_file(model_id, revision, "tokenizer.json")?;
         let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path)
             .map_err(|e| EmbeddingError::ApiError(format!("tokenizer load: {}", e)))?;
 
         // Load model weights
-        let weights_path = resolve_hf_model_file(model_id, "model.safetensors")?;
+        let weights_path = resolve_hf_model_file(model_id, revision, "model.safetensors")?;
         // Safety: safetensors file is valid and will remain mapped for the lifetime of the model
         let vb = unsafe {
             candle_nn::VarBuilder::from_mmaped_safetensors(
@@ -847,7 +922,7 @@ impl CandleEmbeddingProvider {
 
         // Load config: either from override, or from model's config.json
         let config_path = if config_override.is_none() || dim_override == 0 {
-            Some(resolve_hf_model_file(model_id, "config.json")?)
+            Some(resolve_hf_model_file(model_id, revision, "config.json")?)
         } else {
             None
         };
@@ -1057,6 +1132,28 @@ mod tests {
             old, current,
             "old and corrected pooling revisions must not share an embedding index"
         );
+    }
+
+    #[test]
+    fn default_model_download_is_pinned_not_main() {
+        // Teknium review: first-use Hugging Face download must be a
+        // fixed version, and a configured revision must win over the pin.
+        assert_eq!(
+            effective_model_revision(DEFAULT_MODEL_ID, None),
+            Some(DEFAULT_MODEL_REVISION)
+        );
+        assert_eq!(
+            effective_model_revision(DEFAULT_MODEL_ID, Some("abc123")),
+            Some("abc123")
+        );
+        assert_eq!(effective_model_revision("other/model", None), None);
+        let url = hf_resolve_url(DEFAULT_MODEL_ID, DEFAULT_MODEL_REVISION, "config.json");
+        assert!(url.contains(&format!("/resolve/{}/", DEFAULT_MODEL_REVISION)));
+        assert!(!url.contains("/resolve/main/"));
+        assert!(valid_model_revision(DEFAULT_MODEL_REVISION));
+        assert!(!valid_model_revision("../escape"));
+        assert!(!valid_model_revision("a/b"));
+        assert!(!valid_model_revision(""));
     }
 
     #[test]

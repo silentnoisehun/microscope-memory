@@ -10,7 +10,7 @@ try:
     from agent.memory_provider import MemoryProvider
 except Exception:  # standalone tests / older Hermes
     MemoryProvider = object
-from .client import MicroscopeClient
+from .client import MicroscopeClient, resolve_home, saved_choices
 from .living import LivingMemory, DEFAULT_SCHEDULE
 
 log = logging.getLogger(__name__)
@@ -28,10 +28,10 @@ TOOLS = [
   "parameters":{"type":"object","properties":{}}},
  {"name":"microscope_health","description":"Living-memory health: home, candle embedding, binary, daemon state, last heartbeat/consolidation/dream/backup.",
   "parameters":{"type":"object","properties":{}}},
- {"name":"microscope_backup","description":"Backup the whole home to a local tar.gz archive (owner request or schedule only).",
-  "parameters":{"type":"object","properties":{"dest":{"type":"string"}}}},
- {"name":"microscope_export","description":"Native .mscope export of the index (owner request only).",
-  "parameters":{"type":"object","properties":{"dest":{"type":"string"}}}},
+ {"name":"microscope_backup","description":"Backup the whole home to a local tar.gz archive in the home's own backups folder (owner request or schedule only). The destination is fixed by the plugin, never chosen by the model.",
+  "parameters":{"type":"object","properties":{}}},
+ {"name":"microscope_export","description":"Native .mscope export of the index into the home's own exports folder (owner request only). The destination is fixed by the plugin, never chosen by the model.",
+  "parameters":{"type":"object","properties":{}}},
 ]
 
 RULES_BLOCK = (
@@ -68,8 +68,15 @@ class MicroscopeMemoryProvider(MemoryProvider):
         self._session_id = session_id or ""
         self._agent_context = kwargs.get("agent_context") or "primary"
         hermes_home = kwargs.get("hermes_home")
-        if hermes_home and not os.environ.get("MICROSCOPE_HOME"):
-            self._client.home = Path(hermes_home)/"microscope-home"
+        # One memory home, shared with setup wizard and daemon: saved
+        # microscope.json choices are read back here, and the provider
+        # never switches to a separate profile folder the daemon would
+        # not back up.
+        saved = saved_choices(hermes_home)
+        if saved.get("binary") and getattr(self._client, "_binary_explicit", False) is not True:
+            self._client.binary = saved["binary"]
+        if getattr(self._client, "_home_explicit", False) is not True:
+            self._client.home = resolve_home(saved=saved)
         self._client.ensure_home()
 
     def system_prompt_block(self):
@@ -157,9 +164,9 @@ class MicroscopeMemoryProvider(MemoryProvider):
             if tool_name == "microscope_health":
                 return json.dumps(self._living().health(), indent=2)
             if tool_name == "microscope_backup":
-                return str(self._living().backup(args.get("dest")))
+                return str(self._living().backup())  # dest is plugin-fixed
             if tool_name == "microscope_export":
-                return str(self._living().export_archive(args.get("dest")))
+                return str(self._living().export_archive())  # dest is plugin-fixed
             return json.dumps({"error": f"unknown tool {tool_name}"})
         except Exception as e:
             return json.dumps({"error": str(e)})

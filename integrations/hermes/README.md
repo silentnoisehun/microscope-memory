@@ -40,9 +40,22 @@ a memory, conflict handling, daemon boundaries, privacy, deletion/export.
 
 On first start an **empty home** is created (`layers/ output/ tmp/ backups/
 exports/ config.toml`) with **candle embeddings mandatory**
-(`sentence-transformers/all-MiniLM-L6-v2`, local, no API key, nothing leaves
-the machine). A config without candle is refused — embeddings are never
-off, mock, or a silent fallback.
+(`sentence-transformers/all-MiniLM-L6-v2`, no API key). One honest
+exception to "local": on first use the binary downloads that embedding
+model from Hugging Face, pinned to revision
+`1110a243fdf4706b3f48f1d95db1a4f5529b4d41` (never a moving `main`), into
+the Hugging Face cache; after that first download, embedding runs fully
+on this machine and no memory content is sent anywhere. A config without
+candle is refused — embeddings are never off, mock, or a silent fallback.
+
+Provider, setup wizard and daemon all use **one memory home**:
+`~/.microscope-hermes` by default, or the home saved by
+`hermes memory setup` in `microscope.json` (read back by all three), or
+`MICROSCOPE_HOME`. The binary subprocess receives a small environment
+only — `PATH`, `HOME`, locale, Hugging Face cache settings and
+`MICROSCOPE_CONFIG` — never Hermes' own keys. Backup/export tools write
+only into the home's own `backups/` / `exports/` folders; the model
+cannot choose a destination (the CLI keeps `--dest` for the owner).
 
 ## The living daemon (pre-configured)
 
@@ -66,8 +79,8 @@ dreams never become facts by being consolidated, the daemon never shares
 the home or sends anything externally.
 
 CLI: `setup` (wizard) · `daemon [--dry-run]` · `health` · `step NAME` ·
-`backup` · `restore ARCHIVE` (new/empty home only, `--force` explicit) ·
-`export` (native `.mscope`).
+`backup [--dest PATH]` · `restore ARCHIVE` (new/empty home only, `--force` explicit) ·
+`export [--dest PATH]` (native `.mscope`).
 
 ## Tools and hooks
 
@@ -103,8 +116,9 @@ readiness. Microscope is not production-ready; it is a home that evolves.
 
 ## Privacy
 
-Local binary, local home, local embeddings. No cloud, no telemetry in this
-provider. Each agent gets its own empty home; homes are never shared by
+Local binary, local home, local embeddings after the one pinned
+first-use model download from Hugging Face described above. No telemetry
+in this provider, and memory content never leaves the machine. Each agent gets its own empty home; homes are never shared by
 default, secrets are never stored, deletion is the owner's explicit call.
 See RULES.md.
 

@@ -14,12 +14,33 @@ from __future__ import annotations
 import argparse, json, platform, shutil, sys
 from pathlib import Path
 from .living import LivingMemory, LivingConfig, DEFAULT_SCHEDULE
+from .client import resolve_home, saved_choices
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
 
 def _living(args):
     cfg_path = getattr(args, "config", None)
-    cfg = LivingConfig.load(cfg_path) if cfg_path else LivingConfig()
+    if cfg_path:
+        cfg = LivingConfig.load(cfg_path)
+    else:
+        # Same saved choices the provider reads (microscope.json), so the
+        # daemon backs up the home the agent actually writes to. The
+        # setup wizard's living-config.json in that home layers on top.
+        saved = saved_choices()
+        cfg = LivingConfig(binary=saved.get("binary", ""),
+                           home=saved.get("home", ""))
+        for key in DEFAULT_SCHEDULE:
+            if key in saved:
+                cfg.schedule[key] = saved[key]
+        home = resolve_home(getattr(args, "home", None) or cfg.home or None,
+                            saved=saved)
+        living_cfg = home / "living-config.json"
+        if living_cfg.is_file():
+            cfg = LivingConfig.load(living_cfg)
+            if saved.get("binary") and not cfg.binary:
+                cfg.binary = saved["binary"]
+            if not cfg.home:
+                cfg.home = str(home)
     return LivingMemory(binary=getattr(args, "binary", None),
                         home=getattr(args, "home", None), config=cfg)
 
@@ -32,7 +53,7 @@ def _ask(prompt, default):
 
 def cmd_setup(args):
     binary = args.binary or shutil.which("microscope-mem") or ""
-    home = args.home or str(Path.home() / ".microscope-hermes")
+    home = args.home or str(resolve_home(saved=saved_choices()))
     if not args.yes:
         binary = _ask("microscope-mem binary path", binary or "microscope-mem")
         home = _ask("Empty Microscope home (created, yours alone)", home)
@@ -93,10 +114,10 @@ def main(argv=None):
     d.add_argument("--tick", type=float, default=30)
     sub.add_parser("health")
     st = sub.add_parser("step"); st.add_argument("name")
-    sub.add_parser("backup")
+    b = sub.add_parser("backup"); b.add_argument("--dest")
     r = sub.add_parser("restore"); r.add_argument("archive")
     r.add_argument("--force", action="store_true")
-    sub.add_parser("export")
+    e = sub.add_parser("export"); e.add_argument("--dest")
     sub.add_parser("install-service")
     args = p.parse_args(argv)
     living = _living(args)
@@ -111,11 +132,11 @@ def main(argv=None):
     elif args.cmd == "step":
         print(json.dumps(living.step(args.name), indent=2))
     elif args.cmd == "backup":
-        print(living.backup())
+        print(living.backup(getattr(args, "dest", None)))
     elif args.cmd == "restore":
         print(living.restore(args.archive, force=args.force))
     elif args.cmd == "export":
-        print(living.export_archive())
+        print(living.export_archive(getattr(args, "dest", None)))
     return 0
 
 if __name__ == "__main__":

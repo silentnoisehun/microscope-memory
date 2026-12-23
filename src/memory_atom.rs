@@ -392,6 +392,36 @@ impl AtomLedger {
             .map(|atom| atom.confidence)
     }
 
+    /// History note for a correction hit: when `text` is an atom that
+    /// contradicts/supersedes an earlier atom, name what it replaced.
+    /// Miron probe 2026-12-23: on a neutral question the correction
+    /// surfaced but the replaced original vanished, so the history was
+    /// visible only when the question's false premise gave the
+    /// correction a job. Recall must surface the conflict itself,
+    /// independent of how the question is asked. The replaced claim is
+    /// labelled history, never presented as current fact.
+    pub fn history_note_for_text(&self, text: &str) -> Option<String> {
+        let atom = self
+            .atoms
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a.relation,
+                    AtomRelation::Contradicts | AtomRelation::Supersedes
+                ) && a.relation_target != [0u8; 16]
+                    && atom_text_matches(text, &a.text)
+            })
+            .max_by_key(|a| a.created_ms)?;
+        let target = self.get(&atom.relation_target)?;
+        if canonical_memory_text(&target.text) == canonical_memory_text(text) {
+            return None;
+        }
+        let replaced: String = target.text.chars().take(240).collect();
+        Some(format!(
+            "[history: this correction replaced an earlier claim: \"{replaced}\"]"
+        ))
+    }
+
     /// True when this statement is superseded or contradicted by a newer atom.
     pub fn is_inactive_text(&self, text: &str) -> bool {
         let inactive = self.inactive_texts();
@@ -977,6 +1007,43 @@ mod tests {
             redact_claim_tokens("visszavonva és visszavonva", "visszavonva"),
             "[visszavonva] és [visszavonva]"
         );
+    }
+
+    #[test]
+    fn correction_hit_carries_history_note() {
+        // Miron probe 2026-12-23: neutral recall surfaced the correction
+        // but not what it replaced.
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        record_atom(
+            dir.path(),
+            &project.0,
+            "The visitor credited the directory for finding us.",
+            AtomKind::Fact,
+            "visitor arrival",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        let corr = record_atom(
+            dir.path(),
+            &project.0,
+            "Correction: the visitor saw a request to join the directory.",
+            AtomKind::Correction,
+            "visitor arrival",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        let note = ledger
+            .history_note_for_text(&corr.text)
+            .expect("history note");
+        assert!(note.contains("[history:"), "{note}");
+        assert!(note.contains("credited the directory"), "{note}");
+        assert!(ledger.history_note_for_text("unrelated text").is_none());
     }
 
     #[test]

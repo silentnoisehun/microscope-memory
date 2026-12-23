@@ -19,10 +19,10 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 [![Linux Download](https://img.shields.io/badge/Linux-x86__64-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/silentnoisehun/microscope-memory/releases/latest)
 [![WASM Download](https://img.shields.io/badge/WASM-web--pkg-654FF0?style=for-the-badge&logo=webassembly)](https://github.com/silentnoisehun/microscope-memory/releases/latest)
 
-> **Current release: v2.1.1** (GitHub Release and crates.io, 2026-12-21).
+> **Current release: v2.1.2** (crates.io, 2026-12-22).
 > The LongMemEval-S table below was measured on commit `21bd383`
 > (2026-12-19) and shipped in v2.1.0; it has **not** been re-run for
-> v2.1.1, so no v2.1.1 benchmark number is claimed. The one-click
+> v2.1.1 or v2.1.2, so no v2.1.1/v2.1.2 benchmark number is claimed. The one-click
 > reproduction is pinned to the v2.1.0 release binary for exactly that
 > reason (see [One-click Reproduce](#one-click-reproduce)).
 
@@ -54,9 +54,27 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 > [Reproducible harness](#one-click-reproduce)
 
 **60-question pilot** (the first ten questions per category of the same
-file — the default of the one-click script, `pilot_60` in
+file, in file order, no seed, not a random draw — the default of the one-click script, `pilot_60` in
 `published_results.json`): **NDCG@10 58.02 vs FAISS 51.41 (+6.61)**,
 turn recall@10 **81.22%** vs 72.19% (+9.03%).
+
+> **Tuning overlap and stronger lexical baselines, stated plainly.**
+> 265 of the 470 questions appeared in named development samples during
+> November 2026 tuning (the pilot is a subset of the 265); the remaining
+> 205 are held out relative to those samples but not untouched, since
+> full-set runs from 2026-11-28 onward informed decisions, and they
+> contain no single-session-preference question. Per-question scores for
+> the headline run were not archived, so a held-out breakdown of the
+> headline cannot be reconstructed and is not estimated. On the same
+> corpus, Okapi BM25 (k1=1.5, b=0.75) scores NDCG@10 **64.67** and
+> BM25+FAISS RRF (k=60) **62.60**, both ahead of Microscope **58.16**
+> and FAISS **52.20** (n=470; held-out 205: BM25 63.08, RRF 60.75,
+> FAISS 49.24; exception: single-session-preference, where BM25 falls
+> to 25.50 vs FAISS 52.68). The supported claim is therefore narrow:
+> the discipline does not cost retrieval quality *relative to pure
+> dense retrieval with identical embeddings*; on this corpus turn-level
+> lexical search is stronger than both. Caveat: the dense list in the
+> RRF baseline is truncated at top-60.
 
 > **Version history (kept, not overwritten).** v2.0.0 (2026-12-01,
 > commit `0a2dbb2`) scored NDCG@10 **53.68 vs FAISS 52.20** on the same
@@ -70,7 +88,7 @@ turn recall@10 **81.22%** vs 72.19% (+9.03%).
 > (`most`, `jelenleg`, `még`, `now`, `currently`, `still` — commit
 > `21bd383`, 2026-12-19) produced the table above: **58.16 vs 52.20
 > (+5.97 points, 95% CI [+4.11, +7.81], T_R@10 79.8% vs 72.7%)**,
-> ahead in all 6 categories. The historical per-category tables are in
+> ahead in NDCG@10 in all 6 categories; in turn recall@10 ahead in 5 of 6 — single-session-assistant 94.6% vs FAISS 98.2%. The historical per-category tables are in
 > [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md), not repeated here.
 
 **End-to-end LLM QA check (`scripts/eval_longmemeval/eval_qa_llm.py`, `subq/subq-savant-latest`, `n=60` pilot sample, `seed=42`, `21bd383`, same reader + judge):**
@@ -359,7 +377,7 @@ Downloads the dataset + the pinned v2.1.0 release binary, runs engine + FAISS, p
 **The run is checked, not just printed.** The script
 
 1. verifies the dataset against its published SHA-256 (`d6f21ea9…`) — a different dataset means a different measurement, so the check is fatal;
-2. verifies the downloaded binary against that release's `SHA256SUMS` — the download is **pinned to the v2.1.0 release**, the artifact the published table was measured with, not to `releases/latest` (currently v2.1.1, which has not been re-measured on this benchmark);
+2. verifies the downloaded binary against that release's `SHA256SUMS` — the download is **pinned to the v2.1.0 release**, the artifact the published table was measured with, not to `releases/latest` (currently v2.1.2, which has not been re-measured on this benchmark);
 3. compares the fresh run with the published table in [`scripts/eval_longmemeval/published_results.json`](scripts/eval_longmemeval/published_results.json) and ends with **`REPRODUCED`** or **`MISMATCH`** (and a non-zero exit code).
 
 The 60-question pilot is the first ten questions per category of the same 500-question file, so the pilot and the full run are two views of one measurement — the pilot numbers (`pilot_60` in `published_results.json`: NDCG@10 58.02 vs FAISS 51.41) are the full-run numbers restricted to those sixty questions. See [`scripts/eval_longmemeval/README.md`](scripts/eval_longmemeval/README.md) for the manual step-by-step.

@@ -581,12 +581,14 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
             pattern_boosts.len()
         );
     }
-    microscope_memory::relevance::apply_predict_pattern_boosts(
-        &mut all_results,
-        predict.as_ref().map(|(set, boost)| (set, *boost)),
-        &pattern_boosts,
-        attn.weight(5), // ThoughtGraph attention weight
-    );
+    if !microscope_memory::retrieval::pure_cosine_enabled() {
+        microscope_memory::relevance::apply_predict_pattern_boosts(
+            &mut all_results,
+            predict.as_ref().map(|(set, boost)| (set, *boost)),
+            &pattern_boosts,
+            attn.weight(5), // ThoughtGraph attention weight
+        );
+    }
 
     trace_phase(
         "predictive + pattern boost",
@@ -602,12 +604,16 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
     // affect the next recall). Env switches: MICROSCOPE_TEMPORAL_BOOST
     // (default 0.20) and MICROSCOPE_MIRROR_BOOST (default 0.0 = off, see
     // retrieval::apply_temporal_mirror_boosts for the measured reason).
-    let (n_temporal, n_mirror) = microscope_memory::retrieval::apply_temporal_mirror_boosts(
-        &mut all_results,
-        &ctx.archetypes,
-        &ctx.temporal,
-        &ctx.mirror,
-    );
+    let (n_temporal, n_mirror) = if microscope_memory::retrieval::pure_cosine_enabled() {
+        (0, 0)
+    } else {
+        microscope_memory::retrieval::apply_temporal_mirror_boosts(
+            &mut all_results,
+            &ctx.archetypes,
+            &ctx.temporal,
+            &ctx.mirror,
+        )
+    };
     if n_temporal > 0 || n_mirror > 0 {
         println!(
             "  {} {} blocks boosted by temporal archetype, {} by mirror resonance",
@@ -637,6 +643,9 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
         });
     trace_phase("sort", t0.elapsed().as_secs_f64() * 1000.0 - t_mark);
     t_mark = t0.elapsed().as_secs_f64() * 1000.0;
+    let history_ledger = microscope_memory::memory_atom::AtomLedger::load(
+        &Path::new(&config.paths.output_dir).join("memory_atoms.bin"),
+    );
     let mut shown = 0;
 
     // Diagnostic: where did the expected answer end up after the final sort,
@@ -720,6 +729,19 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
             reader.print_result(*idx, *dist);
         } else {
             print_append_result(&appended, *idx, *dist);
+        }
+        // Correction history must interrupt neutral answers too, not
+        // only leading ones (Miron probe 2026-12-23).
+        let hit_text = if *is_main {
+            reader.text(*idx).to_string()
+        } else {
+            appended
+                .get(*idx)
+                .map(|e| e.text.clone())
+                .unwrap_or_default()
+        };
+        if let Some(note) = history_ledger.history_note_for_text(&hit_text) {
+            println!("    {note}");
         }
         shown += 1;
     }

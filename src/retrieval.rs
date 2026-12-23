@@ -292,6 +292,71 @@ fn reflections_cap_for(query: &str) -> Option<usize> {
     Some(cap.round() as usize)
 }
 
+/// Second-person source-recall query ("what did you recommend / say /
+/// write", Hungarian "mit mondtál / ajánlottál / írtál"): the source the
+/// query needs is the assistant's own earlier long answer. Diagnosis
+/// 2026-12-23 (LongMemEval-S single-session-assistant): gold turns there
+/// average 220 tokens vs 36-63 in other categories, so the length prior
+/// taxes exactly that source near its cap, and the hybrid fusion then
+/// ranks it below pure cosine. The targeted fix below is gated on this
+/// detector and on `MICROSCOPE_SOURCE_RECALL_FIX=1` (default off until a
+/// re-run with per-question scores archived proves it on held-out data).
+pub fn is_source_recall_query(query: &str) -> bool {
+    let q = query.to_lowercase();
+    let hu = [
+        "mit mondtál",
+        "mit ajánlottál",
+        "mit írtál",
+        "mit javasoltál",
+        "miket mondtál",
+        "mit válaszoltál",
+    ];
+    if hu.iter().any(|m| q.contains(m)) {
+        return true;
+    }
+    let you = q.split(|c: char| !c.is_alphanumeric()).any(|w| w == "you");
+    let speech = [
+        "recommend",
+        "recommended",
+        "suggest",
+        "suggested",
+        "say",
+        "said",
+        "write",
+        "wrote",
+        "mention",
+        "mentioned",
+        "advise",
+        "advised",
+        "tell",
+        "told",
+        "answer",
+        "answered",
+    ];
+    you && speech
+        .iter()
+        .any(|v| q.split(|c: char| !c.is_alphanumeric()).any(|w| w == *v))
+}
+
+pub fn source_recall_fix_enabled(query: &str) -> bool {
+    std::env::var("MICROSCOPE_SOURCE_RECALL_FIX")
+        .ok()
+        .as_deref()
+        == Some("1")
+        && is_source_recall_query(query)
+}
+
+/// Pure-cosine measurement mode (`MICROSCOPE_PURE_COSINE=1`): ranking is
+/// embedding cosine alone — no lexical channel, layer/access/length
+/// priors, RRF fusion, promotions, demotions or surface boosts. The
+/// reflections cap still applies last (its own switch controls it), so
+/// cap=0 vs cap=2 can be measured under pure similarity. Default off;
+/// shipped behaviour is unchanged. Added 2026-12-23 for the certXiv v3
+/// live ablation a reviewer asked for.
+pub fn pure_cosine_enabled() -> bool {
+    std::env::var("MICROSCOPE_PURE_COSINE").ok().as_deref() == Some("1")
+}
+
 /// Final-selection reflections cap over an already ranked list.
 ///
 /// Selects the first `k` from a widened pool (see
@@ -1040,6 +1105,55 @@ pub fn rank_candidates(
     let observation_state = crate::auto_context::latest_observation_states(
         &crate::timeline::read_all(&output_dir.join("timeline.bin")),
     );
+    if pure_cosine_enabled() {
+        // Cosine alone over the semantic candidate pool. Reverie and
+        // inactive/superseded exclusion stay: they are provenance rules,
+        // not ranking boosts. Distance is 1 - cosine.
+        let mut out: Vec<RankedHit> = Vec::new();
+        for (&index, &sim) in &semantic.main {
+            if index >= reader.block_count {
+                continue;
+            }
+            let header = reader.header(index);
+            let text = reader.text(index);
+            if crate::reverie::is_reverie_block_text(&header, text)
+                || is_superseded_or_inactive(text, &atom_ledger, &observation_state)
+            {
+                continue;
+            }
+            out.push(RankedHit {
+                id: MemoryId::Main(index),
+                distance: 1.0 - sim,
+                text: atom_ledger.redact_inactive_claims(text),
+                layer_id: header.layer_id,
+                importance: header.importance,
+            });
+        }
+        for (&index, &sim) in &semantic.appended {
+            let Some(entry) = appended.get(index) else {
+                continue;
+            };
+            if crate::reverie::is_reverie_entry(entry)
+                || is_superseded_or_inactive(&entry.text, &atom_ledger, &observation_state)
+            {
+                continue;
+            }
+            out.push(RankedHit {
+                id: MemoryId::Append(index),
+                distance: 1.0 - sim,
+                text: atom_ledger.redact_inactive_claims(&entry.text),
+                layer_id: entry.layer_id,
+                importance: entry.importance,
+            });
+        }
+        out.sort_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let deduped = deduplicate_ranked_hits(out);
+        return annotate_history(apply_reflections_cap(deduped, query, 10), &atom_ledger);
+    }
     let relevance_query = crate::relevance::RelevanceQuery::new(query);
     let idf_weights = if sweep_f32("MICROSCOPE_IDF", 1.0) != 0.0 {
         reader
@@ -1096,7 +1210,8 @@ pub fn rank_candidates(
     // top ranks on a factual question (see `relevance::apply_length_prior`).
     // Applied to the hybrid distance before the RRF fusion, like the layer
     // prior. Set `MICROSCOPE_LENGTH_PRIOR=0` to switch it off for measurement.
-    let length_prior = sweep_f32("MICROSCOPE_LENGTH_PRIOR", 1.0) != 0.0;
+    let length_prior =
+        sweep_f32("MICROSCOPE_LENGTH_PRIOR", 1.0) != 0.0 && !source_recall_fix_enabled(query);
     let access_boost_max = sweep_f32("MICROSCOPE_ACCESS_BOOST", 0.10).clamp(0.0, 0.10);
     let hebbian = if access_boost_max > 0.0 {
         Some(crate::hebbian::HebbianState::load_or_init(
@@ -1315,7 +1430,11 @@ pub fn rank_candidates(
         // seed=456 49.1 -> 51.4, seed=789 62.2 -> 63.0 (baseline was
         // K=20 + rerank 8); synthetic probe stays 10/10. Env overrides.
         let rrf_k = sweep_f32("MICROSCOPE_RRF_K", 5.0).clamp(1.0, 200.0);
-        let sem_w = sweep_f32("MICROSCOPE_SEM_W", 0.8);
+        let sem_w = if source_recall_fix_enabled(query) {
+            sweep_f32("MICROSCOPE_SOURCE_RECALL_SEM_W", 1.6)
+        } else {
+            sweep_f32("MICROSCOPE_SEM_W", 0.8)
+        };
         let cos_w = sweep_f32("MICROSCOPE_COS_W", 0.0);
         // `f32::clamp` panics when min > max, and a NaN bound would poison
         // every score, so the knob is sanitised before it is used.
@@ -1595,7 +1714,24 @@ pub fn rank_candidates(
     // them can bring reflections back over the cap. Surfaces that
     // boost and re-sort afterwards (CLI/MCP/bridge) re-apply the cap
     // with their real k as their own last step.
-    apply_reflections_cap(deduped, query, 10)
+    annotate_history(apply_reflections_cap(deduped, query, 10), &atom_ledger)
+}
+
+/// Append the correction-history note to any hit that replaced an
+/// earlier claim, so neutral and leading questions alike surface the
+/// conflict (see `AtomLedger::history_note_for_text`).
+fn annotate_history(
+    mut hits: Vec<RankedHit>,
+    ledger: &crate::memory_atom::AtomLedger,
+) -> Vec<RankedHit> {
+    for hit in &mut hits {
+        if let Some(note) = ledger.history_note_for_text(&hit.text) {
+            if !hit.text.contains("[history:") {
+                hit.text = format!("{}\n{note}", hit.text);
+            }
+        }
+    }
+    hits
 }
 
 fn word_tokens(text: &str) -> Vec<String> {
@@ -3705,6 +3841,15 @@ mod tests {
             1,
             "duplicate tuples collapse to one"
         );
+    }
+
+    #[test]
+    fn source_recall_detector_is_narrow() {
+        assert!(is_source_recall_query("What did you recommend for dinner?"));
+        assert!(is_source_recall_query("mit ajánlottál tegnap?"));
+        assert!(!is_source_recall_query("What is my favourite dessert?"));
+        assert!(!is_source_recall_query("Hol lakik Máté?"));
+        assert!(!is_source_recall_query("you are kind"));
     }
 
     #[test]

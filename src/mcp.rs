@@ -977,45 +977,47 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
 
         // Spreading activation: fingerprint-linked blocks get boosted across 2-hop
         let link_table = crate::fingerprint::LinkTable::load_cached(output_dir);
-        if let Some(ref lt) = link_table {
-            all_results.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let top_n = all_results.len().min(3);
-            for i in 0..top_n {
-                let (_, idx, is_main) = all_results[i];
-                let text = if is_main {
-                    reader.text(idx).to_string()
-                } else {
-                    appended
-                        .get(idx - 1_000_000)
-                        .map(|e| e.text.clone())
-                        .unwrap_or_default()
-                };
-                let similar = lt.find_similar(&text, 5);
-                for (linked_idx, sim) in &similar {
-                    let linked_idx = *linked_idx as usize;
-                    // Reverie-kizárás a spreading activation ágban is: a
-                    // fingerprint-kapcsolt álom-blokk nem kerülhet be az
-                    // eredmények közé a rank_candidates megkerülésével.
-                    // Bit az elsődleges (jelöletlen álom), marker a második vonal.
-                    if linked_idx >= reader.block_count
-                        || crate::reverie::is_reverie_block_text(
-                            &reader.header(linked_idx),
-                            reader.text(linked_idx),
-                        )
-                    {
-                        continue;
-                    }
-                    let found = all_results
-                        .iter()
-                        .any(|(_, ri, rim)| *rim && *ri == linked_idx);
-                    if !found {
-                        let boost = *sim * 0.12;
-                        all_results.push((boost, linked_idx, true));
+        if !crate::retrieval::pure_cosine_enabled() {
+            if let Some(ref lt) = link_table {
+                all_results.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let top_n = all_results.len().min(3);
+                for i in 0..top_n {
+                    let (_, idx, is_main) = all_results[i];
+                    let text = if is_main {
+                        reader.text(idx).to_string()
                     } else {
-                        for (dist, ri, rim) in &mut all_results {
-                            if *rim && *ri == linked_idx {
-                                *dist = crate::relevance::apply_boost(*dist, *sim * 0.08);
-                                break;
+                        appended
+                            .get(idx - 1_000_000)
+                            .map(|e| e.text.clone())
+                            .unwrap_or_default()
+                    };
+                    let similar = lt.find_similar(&text, 5);
+                    for (linked_idx, sim) in &similar {
+                        let linked_idx = *linked_idx as usize;
+                        // Reverie-kizárás a spreading activation ágban is: a
+                        // fingerprint-kapcsolt álom-blokk nem kerülhet be az
+                        // eredmények közé a rank_candidates megkerülésével.
+                        // Bit az elsődleges (jelöletlen álom), marker a második vonal.
+                        if linked_idx >= reader.block_count
+                            || crate::reverie::is_reverie_block_text(
+                                &reader.header(linked_idx),
+                                reader.text(linked_idx),
+                            )
+                        {
+                            continue;
+                        }
+                        let found = all_results
+                            .iter()
+                            .any(|(_, ri, rim)| *rim && *ri == linked_idx);
+                        if !found {
+                            let boost = *sim * 0.12;
+                            all_results.push((boost, linked_idx, true));
+                        } else {
+                            for (dist, ri, rim) in &mut all_results {
+                                if *rim && *ri == linked_idx {
+                                    *dist = crate::relevance::apply_boost(*dist, *sim * 0.08);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -1055,12 +1057,14 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
         });
         let pattern_boosts: HashMap<u32, f32> =
             thought_graph.pattern_boost(qh_tg).into_iter().collect();
-        crate::relevance::apply_predict_pattern_boosts(
-            &mut all_results,
-            predict.as_ref().map(|(set, boost)| (set, *boost)),
-            &pattern_boosts,
-            attn.weight(5),
-        );
+        if !crate::retrieval::pure_cosine_enabled() {
+            crate::relevance::apply_predict_pattern_boosts(
+                &mut all_results,
+                predict.as_ref().map(|(set, boost)| (set, *boost)),
+                &pattern_boosts,
+                attn.weight(5),
+            );
+        }
 
         // Temporal + mirror boosts (same as the CLI path): both used to be
         // computed only after ranking and discarded/printed, so they never
@@ -1068,12 +1072,16 @@ fn tool_recall(config: &Config, args: &Value) -> Result<String, String> {
         // final sort. Env switches: MICROSCOPE_TEMPORAL_BOOST (default
         // 0.20) / MICROSCOPE_MIRROR_BOOST (default 0.0 = off, see
         // retrieval::apply_temporal_mirror_boosts for the measured reason).
-        let (_n_temporal, _n_mirror) = crate::retrieval::apply_temporal_mirror_boosts(
-            &mut all_results,
-            &ctx.archetypes,
-            &ctx.temporal,
-            &ctx.mirror,
-        );
+        let (_n_temporal, _n_mirror) = if crate::retrieval::pure_cosine_enabled() {
+            (0, 0)
+        } else {
+            crate::retrieval::apply_temporal_mirror_boosts(
+                &mut all_results,
+                &ctx.archetypes,
+                &ctx.temporal,
+                &ctx.mirror,
+            )
+        };
 
         all_results.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Last selection step: reflections self-echo cap with the

@@ -1,8 +1,8 @@
 # --- Builder Stage ---
-FROM rust:1.85-slim-bookworm AS builder
+FROM rust:1.91-slim-bookworm AS builder
 WORKDIR /usr/src/microscope-mem
 COPY . .
-RUN cargo build --release
+RUN cargo build --release --features embeddings
 
 # --- Runner Stage ---
 FROM debian:bookworm-slim

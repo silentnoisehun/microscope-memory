@@ -682,6 +682,23 @@ pub fn is_echo_cosine(
 }
 
 /// Record a refutation against a claim.
+///
+/// Negative self-echo guard (Süle Vivien / ChatGPT feedback, 2026-12-23),
+/// symmetric with the support side: a source that already refuted THIS
+/// claim (audit Refute records with delta < 0) is an echo — repeating the
+/// same refutation adds no further weight, so one refutation registered
+/// four times cannot zero a well-supported claim. Refutations from
+/// distinct sources each count. Unlike self-support, an author refuting
+/// their own claim counts (once): self-correction is legitimate.
+///
+/// Source 0 (unknown) cannot prove independence, so all unknown-source
+/// refutations together count as one source, once — the same principle
+/// as support, where source 0 never counts as independent. (Support
+/// raises confidence and needs proven independence; a single bounded
+/// anonymous refutation is kept so the default MCP/CLI path still works.)
+///
+/// Echo refutations still enter the audit chain with delta 0, mirroring
+/// echo supports, so every attempt stays visible and traceable.
 pub fn refute(
     ledger: &mut EvidenceLedger,
     audit: &mut AuditChain,
@@ -689,13 +706,22 @@ pub fn refute(
     refuter_source: u64,
     now_ms: u64,
 ) -> Result<(), String> {
+    let already_refuted = audit.chunks.iter().any(|c| {
+        matches!(c.record.event, AuditEvent::Refute)
+            && c.record.content_hash == claim_hash
+            && c.record.source_id == refuter_source
+            && c.record.delta < 0
+    });
+
     let claim = ledger.get_or_create(
         claim_hash,
         EpistemicClass::Inference,
         refuter_source,
         now_ms,
     );
-    claim.refute_count += 1;
+    if !already_refuted {
+        claim.refute_count += 1;
+    }
     claim.last_refute_ms = now_ms;
     claim.confidence = confidence(claim, now_ms);
 
@@ -704,8 +730,12 @@ pub fn refute(
         event: AuditEvent::Refute,
         content_hash: claim_hash,
         source_id: refuter_source,
-        delta: -1,
-        note: "refutation".into(),
+        delta: if already_refuted { 0 } else { -1 },
+        note: if already_refuted {
+            "refutation echo (same source, not counted)".into()
+        } else {
+            "refutation".into()
+        },
     });
 
     Ok(())
@@ -1249,14 +1279,77 @@ mod tests {
         let before_refute = ledger.records[&claim].confidence;
         assert!(before_refute > 0);
 
-        // Refute twice
+        // Refute from two distinct sources (a repeat from one source is
+        // an echo and counts once — see the negative self-echo test).
         refute(&mut ledger, &mut audit, claim, 0x999, ms(1)).unwrap();
-        refute(&mut ledger, &mut audit, claim, 0x999, ms(2)).unwrap();
+        refute(&mut ledger, &mut audit, claim, 0x888, ms(2)).unwrap();
         let after_refute = ledger.records[&claim].confidence;
         assert!(
             after_refute < before_refute,
             "refutation should lower confidence"
         );
+    }
+
+    /// Negative self-echo (Süle Vivien / ChatGPT feedback, 2026-12-23):
+    /// the same refutation registered repeatedly must count once, exactly
+    /// as a repeated support from one source counts once. Two supports
+    /// from two independent sources give 2*30 + 2*18 = 96; four copies of
+    /// one refutation must leave 96 - 25 = 71, not zero. Refutations from
+    /// distinct sources still each count.
+    #[test]
+    fn repeated_refutation_from_same_source_counts_once() {
+        let dir = tmp_dir();
+        let mut ledger = EvidenceLedger::load_or_init(dir.path());
+        let mut audit = AuditChain::load_or_init(dir.path());
+
+        let claim = content_hash("well-supported claim");
+        let obs = content_hash("support");
+        for src in [0x100u64, 0x200] {
+            link_evidence(
+                &mut ledger,
+                &mut audit,
+                claim,
+                obs,
+                EpistemicClass::Observation,
+                src,
+                ms(0),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(ledger.records[&claim].confidence, 96);
+
+        // Same refutation four times: only the first counts.
+        for _ in 0..4 {
+            refute(&mut ledger, &mut audit, claim, 0x999, ms(0)).unwrap();
+        }
+        assert_eq!(ledger.records[&claim].refute_count, 1);
+        assert_eq!(ledger.records[&claim].confidence, 71);
+
+        // A different source refuting is a new, independent refutation.
+        refute(&mut ledger, &mut audit, claim, 0x888, ms(0)).unwrap();
+        assert_eq!(ledger.records[&claim].refute_count, 2);
+        assert_eq!(ledger.records[&claim].confidence, 46);
+
+        // Unknown source (0) cannot prove independence either: all such
+        // refutations together count as one source, once.
+        for _ in 0..3 {
+            refute(&mut ledger, &mut audit, claim, 0, ms(0)).unwrap();
+        }
+        assert_eq!(ledger.records[&claim].refute_count, 3);
+        assert_eq!(ledger.records[&claim].confidence, 21);
+
+        // Audit keeps every attempt; repeats carry delta 0, counted
+        // refutations delta -1 (mirroring echo supports at delta 0).
+        let refute_deltas: Vec<i32> = audit
+            .chunks
+            .iter()
+            .filter(|c| matches!(c.record.event, AuditEvent::Refute))
+            .map(|c| c.record.delta)
+            .collect();
+        assert_eq!(refute_deltas, vec![-1, 0, 0, 0, -1, -1, 0, 0]);
     }
 
     // ── Self-reference ────────────────────────────────

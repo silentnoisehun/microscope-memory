@@ -8,7 +8,9 @@ stale item named, never a silent pass.
 
 Checked, all derived from the code, none trusted from the README:
   * crate version (Cargo.toml) is the README "Current release"
-  * src/**/*.rs line and file counts match the README headline
+  * src/**/*.rs line and file counts: one pinned marker, and EVERY
+    place the count appears (headline and TL;DR table) must match both
+    the marker and the recount
   * dimension axes D9 (time), D10 (entity), D11 (self) are documented,
     with the last dimension's place held and no consciousness claim
   * the BM25 lexical channel is documented
@@ -60,20 +62,33 @@ def main() -> int:
     if f"Current release: v{version}" not in readme:
         stale.append(f"version: Cargo.toml is {version}, README 'Current release' does not say v{version}")
 
-    # Source size: recount, compare with the headline claim.
+    # Source size: recount, compare with the single pinned marker and
+    # with EVERY textual occurrence of the count, so no second copy
+    # (e.g. the TL;DR table) can drift from the headline unnoticed.
     rs_files = sorted((root / "src").rglob("*.rs"))
     total_lines = sum(len(p.read_text(encoding="utf-8", errors="replace").splitlines()) for p in rs_files)
-    headline = re.search(r"written in ([\d,]+) lines of pure Rust \(`src/\*\*/\*\.rs`, (\d+) files", readme)
-    if not headline:
-        stale.append("source size: headline 'lines of pure Rust (src/**/*.rs, N files)' not found")
-    else:
-        claimed_lines = int(headline.group(1).replace(",", ""))
-        claimed_files = int(headline.group(2))
-        if claimed_lines != total_lines or claimed_files != len(rs_files):
-            stale.append(
-                f"source size: README says {claimed_lines:,} lines / {claimed_files} files, "
-                f"code is {total_lines:,} lines / {len(rs_files)} files"
-            )
+    marker = re.search(r"<!-- readme-sync: source-lines=(\d+) source-files=(\d+) -->", readme)
+    if not marker:
+        stale.append("source size: '<!-- readme-sync: source-lines=N source-files=M -->' marker missing")
+    elif (int(marker.group(1)), int(marker.group(2))) != (total_lines, len(rs_files)):
+        stale.append(
+            f"source size marker: pinned {int(marker.group(1)):,} lines / {marker.group(2)} files, "
+            f"code is {total_lines:,} lines / {len(rs_files)} files"
+        )
+    occurrences = [
+        ("headline", r"written in ([\d,]+) lines of pure Rust \(`src/\*\*/\*\.rs`, (\d+) files"),
+        ("TL;DR table", r"\| Lines of code \(`src/\*\*/\*\.rs`\) \| ([\d,]+) \((\d+) files"),
+    ]
+    for label, pattern in occurrences:
+        found = re.findall(pattern, readme)
+        if not found:
+            stale.append(f"source size: {label} count not found")
+        for lines_s, files_s in found:
+            if (int(lines_s.replace(",", "")), int(files_s)) != (total_lines, len(rs_files)):
+                stale.append(
+                    f"source size ({label}): README says {int(lines_s.replace(',', '')):,} lines / "
+                    f"{files_s} files, code is {total_lines:,} lines / {len(rs_files)} files"
+                )
 
     # Dimensions D9/D10/D11 + BM25 channel + honest last-dimension wording.
     for marker, label in [

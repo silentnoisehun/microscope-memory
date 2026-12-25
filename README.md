@@ -113,17 +113,28 @@ turn recall@10 **81.22%** vs 72.19% (+9.03%).
 
 Microscope is now used daily as the long-term memory of a companion agent, not only as a benchmark engine. The December 2026 work added a reverie (generative dream) layer that is structurally separated from facts, an inner-life daemon, a Spine state bus, a code graph, companion registration/heartbeat, enforcement gating, and retrieval tuning measured against other memory engines. Details and limits are below; nothing here is claimed beyond what was measured.
 
-### New capabilities since the v2.0.0 table above
+### Timeline (so the sections below cannot be misread)
+
+- **v1.4.5–v1.4.9** — 60-question pilots and first full runs; archived in
+  [`docs/eval/HISTORICAL_RESULTS.md`](docs/eval/HISTORICAL_RESULTS.md).
+- **v2.0.0 (2026-12-01)** — full-set NDCG@10 53.68 vs FAISS 52.20.
+- **2026-12-11 (v2.0.x era)** — retrieval tuning and side-by-side probe below.
+- **v2.1.0 (table measured 2026-12-19, commit `21bd383`)** — canonical
+  LongMemEval-S table at the top; **v2.1.2 (2026-12-22)** is the current
+  release and has not been re-measured on that benchmark.
+- **2026-12-25 (master, not a release)** — D9/D10/D11 spaces and BM25.
+
+### New capabilities since the v2.0.0 table above (2026-12-11 onward, v2.0.x era)
 
 - **Reverie / generative dream, separated from facts** (`src/reverie.rs`, `tests/reverie_provenance.rs`): dream entries carry a provenance bit (`FLAG_REVERIE`) and are filtered out of factual recall, find, radial search, ranking, MCP spreading and auto-context. A dream can be listed and read as a dream; it is not returned as a fact.
 - **Inner life** (`src/inner_life.rs`): heart / self-reflection / thinking / self-improvement / self-question cycles, persistent mood (PAD), emotion wave, graceful shutdown, and an enforcement-gated identity bridge that can store a bounded self-reflection. Dream consolidation runs separately (nightly), so consolidation is measured rather than assumed.
 - **Spine state bus** (`src/spine_bus.rs`, `docs/SPINE_FORMATS.md`): a shared binary state capsule (tick, recall/store counters, Hebbian state, dream text) with Cryo freeze/thaw, wired into MCP/HTTP paths.
 - **Code graph** (`src/code_graph.rs`): callers/callees, module dependencies and cycle detection over the Rust codebase, exposed via CLI/MCP, in addition to code memory.
-- **Companions** (`src/companions.rs`, `docs/COMPANIONS.md`): file-based companion registration, heartbeat and direct messages, with stated limits (polling, max 8; concurrent writes serialised via `FileLock` in `update_ledger`).
+- **Companions** (`src/companions.rs`, `docs/COMPANIONS.md`): file-based companion registration, heartbeat and direct messages, with stated limits (polling, max 8; concurrent writes serialized via `FileLock` in `update_ledger`).
 - **WaveField / AwareGraph / genome signing / enforcement** (`src/wavefield.rs`, `src/aware_graph.rs`, `src/genome_sign.rs`, `src/enforcement.rs`): the 11-channel `WaveField` now ticks on every `dream_consolidate` cycle and feeds `AwareGraph::route_consolidation_cycle` (`HehConsensus` — the internal weighted-horizon consensus type in `src/aware_graph.rs`, not a Hebbian module — plus `PsiRouter`); MCP `memory_status` reports live field state and audit signature status; Ed25519 audit signing supports opt-in fail-closed mode via `MICROSCOPE_REQUIRE_SIGNED_AUDIT=1`; and `enforcement` now gates MCP `memory_dream`/`memory_consolidate`/`memory_rebuild` and bridge `/dream`/`/consolidate` in addition to daily store paths.
 - **Agent loop** (`LOOP.md`, `AUTO_STORE.md`, `loop.sh`, `docs/MUSE_HOOKS.md`): recall at turn start, durable store at turn end, deterministic auto-store filtering, pre/post-tool hooks for Claude Code/Codex/Goose and a shell-level approximation for other agents.
 
-### Retrieval tuning, 2026-12-11 (measured, reversible)
+### Retrieval tuning, 2026-12-11 (v2.0.x era; measured, reversible)
 
 Three narrow, environment-switchable rules were added after a side-by-side probe (below) showed the same failures in every engine tested:
 
@@ -133,7 +144,7 @@ Three narrow, environment-switchable rules were added after a side-by-side probe
 
 Fusion defaults were re-measured, not assumed: cosine rerank is now **off** by default (`MICROSCOPE_COS_RERANK=0`, consistent with the earlier H5 result above) and `MICROSCOPE_RRF_K` defaults to **5** (was a hard-coded 20). On cached LongMemEval-S recall lists this moved NDCG@10 on the seed=456 development sample from **49.1 to 51.4** and on seed=789 from **62.2 to 63.0**, and widened the displayed distance ladder (top-5 roughly 0.700–0.852 instead of a compressed 0.914–0.933). These are development/cached-list measurements, not a new full 500-question run; the full-run table above remains the published full-set result. If daily answers worsen, rerank is the first switch to revisit.
 
-### Side-by-side probe, 2026-12-11 (small, synthetic, honest limits)
+### Side-by-side probe, 2026-12-11 (v2.0.x era; small, synthetic, honest limits)
 
 The same 25 synthetic memories (a fictional person, including updates, emotions, an identity value, a temporal fact and two dream entries) and the same 10 questions were run locally, at zero cost and with no API keys, against the engines that could run in that environment. A hit meant the correct answer in the top 3; dream questions were correct only if the dream did not appear as a fact in the top 3. This is a small Hungarian-language probe, not a benchmark, and embedding models differed (Microscope: `all-MiniLM-L6-v2` via Candle; Mem0/LangMem store: `bge-small-en-v1.5` via fastembed).
 
@@ -150,7 +161,7 @@ Caveat, stated plainly: the tuning was developed and measured on these same 10 q
 
 What was **not** measured, and is not claimed: Mem0 with LLM extraction (`infer=True`), the LangMem high-level manager, the full Memory OS (it needs Hermes Agent + Docker/Qdrant/Redis + an LLM/embedding API, none of which were available locally), and Graphiti/Zep, Letta, Cognee and GraphRAG (each needs an LLM and/or graph database and API keys; Graphiti was installed and stopped at missing credentials). Their real strengths may be exactly in the parts that could not run here. The probe shows one narrow thing: on identical synthetic data, with no LLM and no keys, Microscope was the only system tested that kept fact and dream structurally separate, and after measured tuning it answered all 10 probe questions.
 
-Known weaknesses from the same probe, kept visible: displayed distances were mathematically compressed before the RRF change; the temporal fact was originally missed; archetype crystallisation produced 0 archetypes on this small data (it needs time and many memories; see the [December 18 update](#december-18-2026--claim-level-revocation-per-claim-provenance-atomic-archetypes) below for threshold-gated dream detection); recall is slower per question via CLI process start plus model load (roughly 140–268 ms/question in that environment) than in-process vector search, which is not an apples-to-apples comparison.
+Known weaknesses from the same probe, kept visible: displayed distances were mathematically compressed before the RRF change; the temporal fact was originally missed; archetype crystallization produced 0 archetypes on this small data (it needs time and many memories; see the [December 18 update](#december-18-2026--claim-level-revocation-per-claim-provenance-atomic-archetypes) below for threshold-gated dream detection); recall is slower per question via CLI process start plus model load (roughly 140–268 ms/question in that environment) than in-process vector search, which is not an apples-to-apples comparison.
 
 ### Tests
 
@@ -166,7 +177,7 @@ Memories in Microscope are atomic units — one atom, one claim. The December 18
 
 - **Archetypes and thought-graph crystals as atomic derivatives** (`src/archetype.rs`, `src/thought_graph.rs`): at birth, an archetype's member blocks resolve to member atoms (created if missing) and the archetype itself enters the ledger as a derived atom with `DerivedFrom` links to its members. A thought-graph crystal does the same from the real hit texts when it first receives hits, wired into the MCP and CLI recall paths; later supporters join as additional links. The same propagation rule applies to both: revoke every supporter and the archetype/crystal becomes inactive and drops out on load; one live supporter keeps it. The old binary formats (ARC1, PTN1) still load.
 
-- **Archetype detection wired into dream consolidation** (`src/dream.rs`, `src/archetype.rs`): detection now runs as a step of `dream_consolidate` — the path the nightly dream cycle, MCP `memory_dream`, the bridge and inner life all call — never during recall. Three gates together: seed energy at least 2.0 (the stronger of the resonance field and this instance's own repeated Hebbian co-activations, so a lone instance can still crystallise patterns), at least 3 member blocks, and every member activated at least twice (`CONSOLIDATION_MIN_ACTIVATIONS = 2`). One activation is an incident, not a pattern, so no archetype is born from a single similarity. The manual `emerge` path stays looser (1 activation) because a human starts it deliberately. Detection is idempotent: an already-covered region is strengthened, not re-born, so repeated cycles do not duplicate archetypes. The number of archetypes born is reported in the cycle result (CLI, MCP and bridge output).
+- **Archetype detection wired into dream consolidation** (`src/dream.rs`, `src/archetype.rs`): detection now runs as a step of `dream_consolidate` — the path the nightly dream cycle, MCP `memory_dream`, the bridge and inner life all call — never during recall. Three gates together: seed energy at least 2.0 (the stronger of the resonance field and this instance's own repeated Hebbian co-activations, so a lone instance can still crystallize patterns), at least 3 member blocks, and every member activated at least twice (`CONSOLIDATION_MIN_ACTIVATIONS = 2`). One activation is an incident, not a pattern, so no archetype is born from a single similarity. The manual `emerge` path stays looser (1 activation) because a human starts it deliberately. Detection is idempotent: an already-covered region is strengthened, not re-born, so repeated cycles do not duplicate archetypes. The number of archetypes born is reported in the cycle result (CLI, MCP and bridge output).
 
 - **Tests** (counts in [Tests](#tests) above): including new tests for both revocation error directions (over-retention and over-redaction), consolidation supporter recording, archetype/crystal propagation, and the detection threshold (below threshold no archetype is born; above it one is born with provenance, stays one after repeated cycles, and disappears when all supporters are revoked). Recall top-8 on five fixed questions was unchanged before/after each step.
 
@@ -276,7 +287,7 @@ itself, and not data, but memory.
   runs exactly once, last, on every surface, and the self-echo share
   is unchanged (top-10 reflections exactly 2 on the frozen set).
   Frozen synthetic lexical set, 20 rare-code questions: BM25 channel
-  top-1 **20/20**; length normalisation measured (a dense fact beats a
+  top-1 **20/20**; length normalization measured (a dense fact beats a
   long reflection's single mention).
 
 Limits, stated plainly: validity windows, entities, and self stance
@@ -297,11 +308,15 @@ work is meant to close, not a number claimed for master.
 **README sync is automatic.** `scripts/check_readme_sync.py` recounts
 the source size, crate version, and MCP tool surface from the code and
 fails closed, naming each stale item, if this README lags them; it
-runs in CI and in the gatekeeper audit. The lib-test count below is
-measured by `cargo test --lib` and pinned by a marker the check
+runs in CI and in the gatekeeper audit. The source line/file count has
+one pinned marker below, and the check verifies *every* place the
+count appears (headline and TL;DR table) against both the marker and
+the recount, so the two cannot drift apart. The lib-test count below
+is measured by `cargo test --lib` and pinned by a marker the check
 verifies against both places it appears.
 
 <!-- readme-sync: lib-tests=733 -->
+<!-- readme-sync: source-lines=103570 source-files=118 -->
 
 ---
 
@@ -313,13 +328,13 @@ Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rus
 
 - **Hippocampus** (`src/hippocampus.rs`, `src/working_memory.rs`, `src/dream.rs`): episodic working memory and offline dream consolidation that transfers session traces into long-term claims with explicit `DerivedFrom` provenance.
 - **Neocortex** (`src/thought_graph.rs`, `src/archetype.rs`, `src/aware_graph.rs`, `long_term` / `associative` layers): layered semantic storage, thought-graph crystals, threshold-gated archetypes, and weighted routing.
-- **Amygdala** (`src/emotional_21d.rs`, `src/salience.rs`): 21-dimensional affect/PAD weighting and salience scoring that govern retention and prioritisation.
+- **Amygdala** (`src/emotional_21d.rs`, `src/salience.rs`): 21-dimensional affect/PAD weighting and salience scoring that govern retention and prioritization.
 
 Note on measurement scope: the LongMemEval-S retrieval benchmark above isolates the **retrieval and ranking** path; the cognitive layers (`dream`, `emotional_21d`, `archetype`, `wavefield`, `genome_sign`, etc.) are covered by unit and invariant tests in `cargo test`, not yet by a separate downstream agent A/B benchmark.
 
 | Metric | Value |
 |---|---|
-| Lines of code (`src/**/*.rs`) | 100,638 (117 files, counted 2026-12-25) |
+| Lines of code (`src/**/*.rs`) | 103,570 (118 files, counted 2026-12-25) |
 | Memory blocks (demo corpus) | 1,285,288 |
 | Blocks (benchmark corpus) | 28,679 |
 | Depths / Layers | 9 (D0–D8 zoom) + D9 time, D10 entity, D11 self / 12 |
@@ -397,7 +412,7 @@ docker run -p 8080:8080 microscope-memory
 |---|---|---|---|
 | **Epistemic** | `epistemic.rs` | 1,375 | Evidence tracking, confidence, promotion gates |
 | **Absentia** | `absentia.rs` | 583 | Silence layer — detects what's missing, not just present |
-| **Intent** | `intent.rs` | 667 | Auditatable intent generation from genome + memory + absence |
+| **Intent** | `intent.rs` | 667 | Auditable intent generation from genome + memory + absence |
 | **Cognitive Morphogenesis** | `cognitive_morphogenesis.rs` | 1,042 | 7-component integration engine |
 | **Morphogenesis** | `morphogenesis.rs` | 3,365 | Biological growth algorithms (mycelium, capillary, slime mold) |
 | **Hebbian** | `hebbian.rs` | 1,420 | Co-activation learning (neurons that fire together, wire together) |
@@ -463,7 +478,7 @@ These are single-observation measurements from `BENCHMARKS.md` — recorded on o
 | In-process spatial query | ~112 µs | — | 3D nearest-neighbour lookup |
 | Warm `find` (28,679 blocks) | ~186 ms | — | Full text search across all depths |
 | Cold `find` | — | ~3.6 s | First call, file system + mmap |
-| MCP session (stdio, warm) | ~113 µs | — | From the optimisation table above |
+| MCP session (stdio, warm) | ~113 µs | — | From the optimization table above |
 
 See [`BENCHMARKS.md`](BENCHMARKS.md) for full methodology, χ² goodness-of-fit (95% confidence), and the 2Q parity analysis (95% χ²<sub>red</sub>).
 
@@ -510,47 +525,31 @@ Downloads the dataset + the pinned v2.1.0 release binary, runs engine + FAISS, p
 
 The 60-question pilot is the first ten questions per category of the same 500-question file, so the pilot and the full run are two views of one measurement — the pilot numbers (`pilot_60` in `published_results.json`: NDCG@10 58.02 vs FAISS 51.41) are the full-run numbers restricted to those sixty questions. See [`scripts/eval_longmemeval/README.md`](scripts/eval_longmemeval/README.md) for the manual step-by-step.
 
-### Retrieval quality: LongMemEval-S, 60-question pilot
+### Historical results and honest summary (v1.4.5–v2.0.0)
 
-Retrieval only, no LLM, zero cost. 60 questions, seed 42, 10 per type, MiniLM-L6-v2, max_depth=3, read-only mode (`MICROSCOPE_NO_LEARN=1`), v1.4.5. Compared with FAISS IndexFlatIP on the same embeddings. Protocol: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md) (written before the fixes).
+The full v1.4.5–v1.4.9 pilot tables, per-version runs and the long
+honest-summary log are archived verbatim in
+[`docs/eval/HISTORICAL_RESULTS.md`](docs/eval/HISTORICAL_RESULTS.md)
+(protocol and append-only log: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md)).
+Nothing was deleted; the caveats that still bind are kept here:
 
-| Metric (turn level) | Microscope | FAISS |
-|---------------------|-----------:|------:|
-| NDCG@10 | 58.3 | 58.1 |
-| turn recall@3 | 50.6 | 54.7 |
-| turn recall@5 | 62.5 | 66.7 |
-| turn recall@10 | 79.7 | 77.8 |
-
-| NDCG@10 by type | Microscope | FAISS |
-|-----------------|-----------:|------:|
-| knowledge-update | 67.4 | 53.7 |
-| single-session-assistant | 86.5 | 67.8 |
-| single-session-user | 79.1 | 77.8 |
-| multi-session | 51.7 | 56.2 |
-| temporal-reasoning | 38.9 | 41.9 |
-| single-session-preference | 26.4 | 50.9 |
-
-Session level (a looser metric): `recall_any@10` is 98.3 for both; `recall_any@1` is 93.3 for both.
-
-### Honest summary
-
-- In the initial `v1.4.5` 60-question pilot, the two engines were equal at the turn level (NDCG@10 58.3 vs 58.1), ahead on direct-wording categories and behind on indirect preference questions (26.4 vs 50.9).
-- The full 500-question confirmation runs (`v1.4.7`–`v1.4.9`) are now complete and logged below and in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
-- **A single 60-question sample is not a claim.** The `v1.4.9` win on the pre-registered unseen `seed=123` sample (`+5.5`) did **not** reproduce on a second pre-registered unseen sample: on `seed=456` the same released binary scores **48.3** vs FAISS **53.1**. The full-set number is the one to judge the engine by.
-- **The `seed=456` development sample is hard for every engine version** (48.3 for `v1.4.9`, 48.4 for the first `v2.0.0` candidate, 48.7 for the release candidate), which is why it is used for tuning only and no published number comes from it.
-- **The `v2.0.0` release run on the full 500-question set: ALL NDCG@10 53.7 vs FAISS 52.2 (+1.5)**, turn recall@10 **77.1%** vs 72.7% (**+4.4%**) — ahead in four of the six categories (`single-session-user` +7.0, `single-session-assistant` +5.6, `knowledge-update` +3.6), level on `multi-session`, and behind on `temporal-reasoning` (-0.2) and `single-session-preference` (**-10.3**). The preference category is the honest weak spot: the fusion recalibration trades it for the rest of the set, and there is no unseen preference question left to check it on (all 30 were consumed by the earlier development samples). The previous releases on the same set: `v1.4.9` 52.0 (-0.2), `v1.4.8` 53.2 (+1.0).
-- **The `v2.0.0` release candidate wins on the fresh pre-registered unseen `seed=789` sample** (50 questions, never used for tuning, SHA-256 `a67138d5…` registered in the protocol before the run): ALL NDCG@10 **63.0** vs FAISS **61.6** (`+1.4`); turn recall@10 **90.3%** vs 86.0% (`+4.3`); ahead in 4 of the 5 measured categories (`multi-session` +3.9, `single-session-user` +2.7, `single-session-assistant` +0.7, `knowledge-update` +0.1) and level on `temporal-reasoning` (-0.1). `single-session-preference` is **not measured**: all 30 preference questions in the dataset were consumed by the earlier development samples, so there is no unseen preference question left to report. The sample file's SHA-256 and all 50 question ids were re-verified against the protocol after the run.
-- **The fusion weight was recalibrated and the recalibration is published with its caveats.** The `v1.4.9` shape (`SEM_W = 1.1`) was adopted from a *simulation* that predicted 53.9 ALL NDCG@10 while the real 500-question run of the same change scored 52.0 — the simulation and the measurement disagreed by 1.9 points, and the shape was never re-measured with the corrected lexical weighting. On the **265-question development sample** (every question ever used for tuning; the `seed=789` sample excluded) `SEM_W = 0.8` beats the previous default by **+1.82 NDCG@10** (paired SE 0.65, t = 2.81) and **+1.4 turn recall@10**. On the fresh unseen 50-question sample the same change is **not distinguishable** (−0.49, paired SE 1.47, t = −0.33; 10 questions better, 9 worse, 31 equal) and it still beats the baseline there (+1.0 NDCG@10, +3.7 turn recall@10). The direction is supported by a third, independent measurement: this repository's earlier full 500-question run of the `v1.4.8` shape (`SEM_W = 0.6`) scored **53.2 vs FAISS 52.2**. The decision, the rule that produced it and the contradicting point estimate are all in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
-- **The `v2.0.0` cosine-rerank experiment (H5) did not work and ships switched off.** Seven configurations were measured on the paired 60-question development sample; every one of them was *worse* than the rerank-off control on ALL NDCG@10 (48.2–48.6 vs 48.7), so the pre-registered decision rule rejected all of them. The pure cosine order does win `single-session-user` (70.6 → 76.3) but loses `temporal-reasoning` (29.8 → 23.1) and `knowledge-update` (46.7 → 45.7): the hybrid's spatial and temporal signals carry those categories. The code stays as an environment-overridable, tested knob (`MICROSCOPE_COS_RERANK`, default **off**); the measurement is in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
-- **The per-query hybrid trust (H7) was implemented, measured and rejected.** The engine's candidate set is better than the baseline (the gold turn is inside the top-10 on 410 questions against FAISS's 402) and the whole loss is in the *position* of that gold turn, concentrated in `single-session-preference` (3.27 against 1.86) and `temporal-reasoning` (3.20 against 2.85). The fix — trusting the hybrid channel less when the keyword match does not discriminate — does exactly what it was designed to do on that category (the preference candidate set recovers from 54.5% to 63.6%), but on its own it *loses* 0.32–1.22 points on the 265-question development sample, and on top of the recalibrated fusion its added value (+0.20) is inside the noise. It therefore stays in the library as a tested, environment-overridable knob with its default **off**.
-- These are retrieval numbers. They are not answer accuracy and cannot be compared with other systems' accuracy scores.
-- Results after the fixes (`v1.4.6`–`v1.4.8`, local LongMemEval-S runs vs FAISS `IndexFlatIP`):
-  - `v1.4.6` (`gain=1.5`): ALL NDCG@10 **54.5** vs FAISS **51.4** (`turn recall@10`: 75.8% vs 72.2%; `single-session-preference`: 43.6 vs 69.1).
-  - `v1.4.7` (`H1d` canonical-text RRF, full 500-question run): ALL NDCG@10 51.7 vs FAISS **52.2** (`-0.5`); `T_R@10`: **74.8%** vs 72.7%; `S_any@10`: **97.2%** vs **97.2%**.
-  - `v1.4.8` (`H1d` + `D3+` leaf priority, 60-question pilot): ALL NDCG@10 **54.8** vs FAISS **51.4** (`+3.4`); `turn recall@1/3/5/10`: **26.9/43.1/59.5/81.2%** vs **22.8/45.1/61.2/72.2%** (`+9.0%` at `@10`); `single-session-assistant`: **83.0** vs 61.7; `knowledge-update`: **62.1** vs 57.8 (`100.0%` recall@10); `single-session-user`: **58.4** vs 51.3; `single-session-preference`: **56.7** (`90.0%` recall@10 vs 80.0%) vs 69.1; `temporal-reasoning`: **47.4** vs 43.9; `multi-session`: 21.4 vs 24.6. Reproducible harness: [`scripts/eval_longmemeval/`](scripts/eval_longmemeval/README.md).
-  - `v1.4.8` full 500-question run (`470` non-abstention + `30` abstention): ALL NDCG@10 **53.2** vs FAISS **52.2** (`+1.0`); `turn recall@1/3/5/10`: 22.0/**45.9**/**59.2**/**76.4%** vs **23.8**/44.2/57.2/72.7% (`+3.7%` at `@10`); `session recall_any@10`: **97.9%** vs 97.2%; `session recall_all@10`: **84.7%** vs 82.3%. Ahead on `single-session-assistant` (**77.9** vs 71.1), `single-session-user` (**71.1** vs 65.4), `knowledge-update` (**58.6** vs 55.3); ahead on `turn recall@10` in `temporal-reasoning` (**66.2%** vs 59.1%, NDCG@10 42.3 vs 43.0) and `multi-session` (**62.4%** vs 60.8%, NDCG@10 43.1 vs 44.2); behind on `single-session-preference` (43.0 vs **52.7**). Full results and failed/trade-off runs are logged in [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
-  - `v1.4.9` (`SEM_W=1.1`) **full 500-question run** (`470` non-abstention + `30` abstention): ALL NDCG@10 52.0 vs FAISS **52.2** (`-0.2`); `T_R@1/3/5/10`: 20.8/43.9/**58.0**/**75.4%** vs **23.8**/**44.2**/57.2/72.7%; `ku`: **57.5** vs 55.3 (`+2.2`); `ms`: 43.5 vs **44.2** (`-0.7`); `asst`: **74.3** vs 71.1 (`+3.2`); `pref`: 45.5 vs **52.7** (`-7.2`); `user`: **67.5** vs 65.4 (`+2.1`); `temp`: 40.7 vs **43.0** (`-2.3`). Full protocol: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
-  - `v1.4.9` (`SEM_W=1.1`, pre-registered unseen `seed=123` pilot sample, `n=10` per category, 60 questions — note: this 6-category lead did not hold on the full 500-question run above): ALL NDCG@10 **62.4** vs FAISS 56.9 (`+5.5`); `knowledge-update`: **66.8** vs 62.0; `multi-session`: **49.2** vs 44.7; `single-session-assistant`: **78.2** vs 75.4; `single-session-preference`: **53.9** vs 51.3; `single-session-user`: **76.0** vs 65.6; `temporal-reasoning`: **50.7** vs 42.4. Zero LLM, same `all-MiniLM-L6-v2` embeddings, pre-registered protocol: [`docs/eval/PROTOCOL.md`](docs/eval/PROTOCOL.md).
+- **A single 60-question sample is not a claim.** The `v1.4.9` win on
+  the pre-registered unseen `seed=123` sample (+5.5) did **not**
+  reproduce on `seed=456` (48.3 vs FAISS 53.1). The full-set number is
+  the one to judge the engine by.
+- **`single-session-preference` is the honest weak spot**, and no
+  unseen preference question remains (all 30 were consumed by earlier
+  development samples), so it cannot be checked on fresh data.
+- **v2.0.0 full set: NDCG@10 53.7 vs FAISS 52.2 (+1.5)**, turn
+  recall@10 77.1% vs 72.7%; previous releases on the same set:
+  `v1.4.9` 52.0 (-0.2), `v1.4.8` 53.2 (+1.0).
+- Measured-and-rejected experiments stay documented in the archive:
+  the H5 cosine rerank and the H7 per-query hybrid trust both ship
+  **off** by default because the measurements said so.
+- These are retrieval numbers, not answer accuracy, and cannot be
+  compared with other systems' accuracy scores. On the canonical
+  v2.1.0 set BM25 (64.67) and BM25+FAISS RRF (62.60) still lead
+  Microscope (58.16), as stated at the top.
 
 ---
 
@@ -689,7 +688,10 @@ cargo build --release --features mcp_http
 
 This is the one canonical REST description; the AI Agent Integration
 section below links back here instead of repeating it. (`serve` is the
-3D-viewer server, not the REST bridge.)
+3D-viewer server, not the REST bridge.) JSON here is only the wire
+format of this external API: the internal storage stays binary —
+`mmap` layers, MAT1 atoms and the D9/D10/D11 space files are not
+JSON-based.
 
 ```bash
 # Start the REST bridge (default 127.0.0.1:6060; a non-loopback host

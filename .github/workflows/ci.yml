@@ -44,12 +44,13 @@ jobs:
         # surface from the code; any drift fails closed, naming the
         # stale item, instead of lagging silently.
         run: python3 scripts/check_readme_sync.py
-            - name: Dependency policy
+
+      - name: Dependency policy
         # Licences and package sources. There is no advisory database available
         # in this job, so this does NOT check for CVEs; CLAIMS.md says so.
         run: python3 scripts/check_dependencies.py --quiet
 
-      - name: Clippy
+- name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Embeddings feature

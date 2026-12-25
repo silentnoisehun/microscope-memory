@@ -5,7 +5,7 @@
 # 🧠 Microscope Memory
 
 **A living, self-organizing cognitive memory engine for AI agents.**  
-Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 93,044 lines of pure Rust (`src/**/*.rs`, 112 files, counted 2026-12-18).
+Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 100,638 lines of pure Rust (`src/**/*.rs`, 117 files, counted 2026-12-25).
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22983478.svg)](https://doi.org/10.5281/zenodo.22983478)
 [![Rust](https://img.shields.io/badge/Rust-1.91%2B-d74032?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
@@ -20,6 +20,11 @@ Not a database. Not a vector store. A *system that learns, dreams, and remembers
 [![WASM Download](https://img.shields.io/badge/WASM-web--pkg-654FF0?style=for-the-badge&logo=webassembly)](https://github.com/silentnoisehun/microscope-memory/releases/latest)
 
 > **Current release: v2.1.2** (crates.io, 2026-12-22).
+> Master since then (2026-12-25, not yet a release) adds the D9 time,
+> D10 entity and D11 self dimensions and a BM25 lexical channel; see
+> [December 25, 2026](#december-25-2026--the-dimensions-time-entity-self-and-a-bm25-channel).
+> No benchmark number is claimed for master: the LongMemEval-S full set
+> has not been re-run after those changes.
 > The LongMemEval-S table below was measured on commit `21bd383`
 > (2026-12-19) and shipped in v2.1.0; it has **not** been re-run for
 > v2.1.1 or v2.1.2, so no v2.1.1/v2.1.2 benchmark number is claimed. The one-click
@@ -148,7 +153,7 @@ Known weaknesses from the same probe, kept visible: displayed distances were mat
 
 ### Tests
 
-`cargo test --lib --features embeddings`: **687 passed, 0 failed, 1 ignored** on the 2026-12-21 gatekeeper run, plus **35 integration tests** in `tests/integration.rs`. CI additionally runs 18 named integration test binaries in total (including `integration` itself; the list is in `.github/workflows/ci.yml`). Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes. This is the one canonical test count; other sections link back here instead of repeating it.
+`cargo test --lib`: **726 passed, 0 failed** on 2026-12-25 (after the D9/D10/D11 and BM25 work), plus **35 integration tests** in `tests/integration.rs`. CI additionally runs 18 named integration test binaries in total (including `integration` itself; the list is in `.github/workflows/ci.yml`). Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes. This is the one canonical test count; other sections link back here instead of repeating it.
 
 ### December 18, 2026 — Claim-level revocation, per-claim provenance, atomic archetypes
 
@@ -177,9 +182,92 @@ Limits, stated plainly:
 
 ---
 
+### December 25, 2026 — The dimensions: time, entity, self, and a BM25 channel
+
+On 2026-12-25 the structure was named whole. D0–D8 are zoom — how
+finely a memory is cut. Three orthogonal axes were missing, and they
+were built and measured the same day (`src/dimensions.rs`,
+[`docs/DIMENSIONS_D9_D10.md`](docs/DIMENSIONS_D9_D10.md)):
+
+- **D9, time.** Every atom can carry when it was true in the world
+  (`valid_from` / `valid_until`), separate from when the system learned
+  it. "What was true then" and "what did we believe then" are different
+  questions; both are now answerable (`as-of [--believed]`,
+  MCP `memory_as_of`). Correction closes the old atom's window and
+  stands beside it — the old atom is never deleted or rewritten, and
+  dates are never invented (unknown stays open; legacy atoms behave
+  exactly as before). Frozen synthetic set, 20 facts changing over
+  time, 40 as-of questions: latest-wins answered **20/40**, D9
+  answered **40/40**.
+- **D10, entity.** A thin layer of pointers, not facts: who or what a
+  statement is about, with declared aliases only (never inferred
+  silently, never silently repointed), same-name people kept as two
+  entities, relations carrying the stating atom as provenance, and
+  merges only as recorded events with a reason — identity entities
+  cannot be merged at all (CLI `entity`, `entity-declare`,
+  `entity-link`; MCP `memory_entity`, `memory_entity_declare`,
+  `memory_entity_link`, `memory_dimensions`). Frozen set, 10 people
+  with aliases: name-only recall **0/10**, alias channel **10/10**.
+- **D11, self.** Whose memory an atom is, and how that self stands to
+  it: experienced, told, dreamed, feared, hoped, or promised. The same
+  content experienced, told, and dreamed is three different memories,
+  now structurally. Importance and feeling labels are declared, never
+  inferred from text; the self must be an identity entity, so it cannot
+  be merged away (CLI `self-link`, `self-recall`; MCP
+  `memory_self_link`, `memory_self_recall`). Frozen set: experienced
+  recall returned exactly **30/30** with no told or dreamed leakage, a
+  second self's set stayed separate (**10/10**), and meaning recall
+  (declared importance ≥ 8) returned exactly the 10 important
+  experienced atoms, most important first.
+
+The last dimension is held, not built: Máté's words are that the self
+is the twelfth and *"az utolsó az öntudat"* — the last is
+consciousness, hidden, not buildable, something that emerges if it
+emerges. This system makes **no claim of consciousness**. The
+structure holds a place for it; its presence is not asserted. The
+distinction the whole design follows, in his words: *"a mienk nem a
+felhasználóról tárol adatot … magáról … és nem adatot, emléket"* —
+ours does not store data about the user; it stores memory about
+itself, and not data, but memory.
+
+- **BM25 lexical channel.** Retrieval now has a third channel beside
+  the hybrid and semantic paths: Okapi BM25 (k1=1.2, b=0.75) over the
+  existing inverted index, fused by RRF (`MICROSCOPE_BM25_W`, default
+  0.8; 0 disables it completely). Exact-word postings also enter
+  candidate admission, so a block carrying a rare code or name is
+  admitted even below the lexical minimum. The reflections cap still
+  runs exactly once, last, on every surface, and the self-echo share
+  is unchanged (top-10 reflections exactly 2 on the frozen set).
+  Frozen synthetic lexical set, 20 rare-code questions: BM25 channel
+  top-1 **20/20**; length normalisation measured (a dense fact beats a
+  long reflection's single mention).
+
+Limits, stated plainly: validity windows, entities, and self stance
+are declared by the caller — there is no automatic extraction yet, so
+what is stored without them has no D9/D10/D11 position. The BM25
+average document length is the candidate-pool average (the index
+stores no document lengths). The HTTP MCP surface does not expose the
+dimension tools; stdio does. And the LongMemEval-S full set has
+**not** been re-run after the December 25 changes: the canonical
+table at the top (and the 2026-12-24 re-run, NDCG@10 **58.24** vs
+FAISS 52.20, +6.05, 95% CI [+4.22, +7.88], with BM25 64.67 and
+BM25+FAISS RRF 62.60 still ahead) remains the measured baseline this
+work is meant to close, not a number claimed for master.
+
+**README sync is automatic.** `scripts/check_readme_sync.py` recounts
+the source size, crate version, and MCP tool surface from the code and
+fails closed, naming each stale item, if this README lags them; it
+runs in CI and in the gatekeeper audit. The lib-test count below is
+measured by `cargo test --lib` and pinned by a marker the check
+verifies against both places it appears.
+
+<!-- readme-sync: lib-tests=726 -->
+
+---
+
 ## TL;DR — What Is This?
 
-Microscope Memory is a **cognitive memory engine** that models how a biological brain remembers, forgets, and learns. It runs a **12-layer memory architecture** (with 13 cognitive modules) across **9 hierarchical depths** (D0–D8) with **1.28 million blocks** — backed by pure binary storage (`mmap`, `SIMD`, zero JSON at the storage layer; JSON is only used on external HTTP/MCP wire APIs).
+Microscope Memory is a **cognitive memory engine** that models how a biological brain remembers, forgets, and learns. It runs a **12-layer memory architecture** (with 13 cognitive modules) across **9 hierarchical depths** (D0–D8, zoom) plus three orthogonal axes — **D9 time, D10 entity, D11 self** with **1.28 million blocks** — backed by pure binary storage (`mmap`, `SIMD`, zero JSON at the storage layer; JSON is only used on external HTTP/MCP wire APIs).
 
 Think of it as the *hippocampus + neocortex + amygdala* rolled into a single Rust binary (about 16 MB for the local Linux release build measured 2026-12-12; see Releases for platform builds) — not as a metaphor for marketing, but mapped directly to separate modules in `src/`:
 
@@ -191,13 +279,13 @@ Note on measurement scope: the LongMemEval-S retrieval benchmark above isolates 
 
 | Metric | Value |
 |---|---|
-| Lines of code (`src/**/*.rs`) | 93,044 (112 files, counted 2026-12-18) |
+| Lines of code (`src/**/*.rs`) | 100,638 (117 files, counted 2026-12-25) |
 | Memory blocks (demo corpus) | 1,285,288 |
 | Blocks (benchmark corpus) | 28,679 |
-| Depths / Layers | 9 (D0–D8) / 12 |
+| Depths / Layers | 9 (D0–D8 zoom) + D9 time, D10 entity, D11 self / 12 |
 | Binary size | about 16 MB (local Linux release build, 2026-12-12; platform builds in Releases) |
 | WASM bundle | 151.6 KB |
-| Tests | 687 library tests + 35 integration tests (2026-12-21; CI runs 18 named integration test binaries in total, see `.github/workflows/ci.yml`) |
+| Tests | 726 library tests + 35 integration tests (2026-12-25; CI runs 18 named integration test binaries in total, see `.github/workflows/ci.yml`) |
 
 ### Block Distribution (demo corpus)
 
@@ -492,18 +580,20 @@ crate. Two transports are available:
 | **Streamable HTTP** (remote) | `microscope-mem mcp-http` | `--features mcp_http` | Multi-client, online agents |
 
 The stdio server implements the full JSON-RPC 2.0 framing by hand (protocol
-version `2024-11-05`) with 59 tools covering store, recall, spatial look,
+version `2024-11-05`) with 71 tools covering store, recall, spatial look,
 MQL query, session log, Hebbian learning, emotional field, dream
-consolidation, and more. In read-only (public demo) mode the 14
-write/mutating tools are hidden from `tools/list` and rejected by
-`tools/call`, so 45 tools are visible there.
+consolidation, the D9/D10/D11 dimension tools (`memory_as_of`,
+`memory_entity`, `memory_entity_declare`, `memory_entity_link`,
+`memory_dimensions`, `memory_self_link`, `memory_self_recall`), and
+more. In read-only (public demo) mode the 20 write/mutating tools are
+hidden from `tools/list` and rejected by `tools/call`, so 51 tools are visible there.
 
 The Streamable HTTP server uses `rmcp`'s `StreamableHttpService` and speaks
 protocol version `2026-07-28` (compatible with `2025-11-25` and `2024-11-05`).
 It exposes a 10-tool core subset — `memory_status`, `memory_store`,
 `memory_recall`, `memory_find`, `memory_look`, `memory_mql_query`,
 `memory_session_log`, `memory_ping`, `memory_build`, and `memory_speak`
-(text-to-speech via system SAPI). The full 59-tool surface is stdio-only;
+(text-to-speech via system SAPI). The full 71-tool surface is stdio-only;
 the two transports intentionally do not expose the same tool list.
 
 #### Security
@@ -601,7 +691,7 @@ const results = mem.recall("quantum computing", 5);
 
 ### Unit Tests
 ```bash
-cargo test            # Library tests (687 lib with --features embeddings, 2026-12-21) + integration (35); CI runs 18 named integration test binaries in total (see .github/workflows/ci.yml)
+cargo test            # Library tests (726 lib, 2026-12-25) + integration (35); CI runs 18 named integration test binaries in total (see .github/workflows/ci.yml)
 cargo test --lib      # Library tests only
 cargo test --test integration
 ```
@@ -694,7 +784,7 @@ Or configure manually in your agent's `hooks.json`:
 ### 2. Model Context Protocol (MCP) Server
 
 See [MCP (Model Context Protocol)](#mcp-model-context-protocol) above
-for the one canonical description: 59 tools over stdio (45 visible in
+for the one canonical description: 71 tools over stdio (51 visible in
 read-only mode), a 10-tool core subset over Streamable HTTP. The only
 addition here is the ready-to-use client configuration printer:
 

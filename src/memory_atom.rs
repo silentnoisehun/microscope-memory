@@ -23,6 +23,15 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 4] = b"MAT1";
+/// D9 (time) sidecar: validity-window events keyed by atom id.
+/// MAT1 itself is unchanged, so existing homes need no migration and
+/// older binaries simply ignore the sidecar.  Append-only events;
+/// the newest event for an atom is its current window.
+const VALIDITY_MAGIC: &[u8; 4] = b"VAL1";
+pub const VALIDITY_FILE: &str = "memory_atom_validity.bin";
+// atom_id(16) flags(1) valid_from_ms(8) valid_until_ms(8) created_ms(8)
+// source_id(8) reason(1)
+const VALIDITY_RECORD: usize = 16 + 1 + 8 + 8 + 8 + 8 + 1;
 // id(16) subject(16) content_hash(8) kind(1) reserved(1) relation(1)
 // source_id(8) confidence(1) created_ms(8) relation_target(16) text_len(4)
 const RECORD_HEADER: usize = 16 + 16 + 8 + 1 + 1 + 1 + 8 + 1 + 8 + 16 + 4;
@@ -108,6 +117,13 @@ pub struct MemoryAtom {
     pub relation: AtomRelation,
     pub relation_target: [u8; 16],
     pub text: String,
+    /// D9: when the statement became true in the world, if known.
+    /// Distinct from `created_ms` (when the system learned it).
+    /// `None` = unknown, never invented.
+    pub valid_from_ms: Option<u64>,
+    /// D9: when the statement stopped being true, if known.
+    /// `None` = open or unknown window.
+    pub valid_until_ms: Option<u64>,
 }
 
 impl MemoryAtom {
@@ -117,6 +133,34 @@ impl MemoryAtom {
 
     pub fn subject_hex(&self) -> String {
         self.subject_id.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// True when a validity window is known at all.
+    pub fn validity_known(&self) -> bool {
+        self.valid_from_ms.is_some() || self.valid_until_ms.is_some()
+    }
+
+    /// D9: was this statement true in the world at `t_ms`?
+    /// Unknown bounds are open; an atom with no known window is
+    /// treated as valid at every time (legacy behaviour, no invented
+    /// dates).  The window is [valid_from, valid_until).
+    pub fn is_valid_at(&self, t_ms: u64) -> bool {
+        if let Some(from) = self.valid_from_ms {
+            if t_ms < from {
+                return false;
+            }
+        }
+        if let Some(until) = self.valid_until_ms {
+            if t_ms >= until {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Known-expired at `now_ms` (a declared window that has closed).
+    pub fn is_expired_at(&self, now_ms: u64) -> bool {
+        matches!(self.valid_until_ms, Some(until) if until <= now_ms)
     }
 }
 
@@ -357,6 +401,8 @@ impl AtomLedger {
                 relation,
                 relation_target,
                 text,
+                valid_from_ms: None,
+                valid_until_ms: None,
             };
             let replace = latest
                 .get(&id)
@@ -372,6 +418,19 @@ impl AtomLedger {
                 .cmp(&b.created_ms)
                 .then_with(|| a.id.cmp(&b.id))
         });
+        // D9: merge validity windows from the sidecar next to the
+        // ledger.  Absent sidecar = every window unknown = legacy.
+        if let Some(dir) = path.parent() {
+            let windows = load_validity_windows(dir);
+            if !windows.is_empty() {
+                for atom in &mut atoms {
+                    if let Some((from, until)) = windows.get(&atom.id) {
+                        atom.valid_from_ms = *from;
+                        atom.valid_until_ms = *until;
+                    }
+                }
+            }
+        }
         Self { atoms }
     }
 
@@ -390,6 +449,60 @@ impl AtomLedger {
             .filter(|atom| atom_text_matches(text, &atom.text))
             .max_by_key(|atom| atom.created_ms)
             .map(|atom| atom.confidence)
+    }
+
+    /// D9: atoms whose known validity window contains `t_ms`, plus
+    /// atoms with no known window (legacy: unknown is open, never an
+    /// invented date).  This answers "what was true then", regardless
+    /// of when the system learned it.
+    pub fn atoms_valid_at(&self, t_ms: u64) -> Vec<&MemoryAtom> {
+        self.atoms
+            .iter()
+            .filter(|a| a.relation != AtomRelation::DerivedFrom && a.is_valid_at(t_ms))
+            .collect()
+    }
+
+    /// D9: atoms the system *held* at `t_ms`: learned by then and not
+    /// yet superseded/revoked/contradicted by a relation recorded by
+    /// then.  Distinct from `atoms_valid_at`: a fact learned in 2026
+    /// about 2023 was true in 2023 but not believed then.
+    pub fn atoms_believed_at(&self, t_ms: u64) -> Vec<&MemoryAtom> {
+        let mut closed: std::collections::HashSet<[u8; 16]> = Default::default();
+        for atom in &self.atoms {
+            if atom.created_ms > t_ms {
+                continue;
+            }
+            if matches!(
+                atom.relation,
+                AtomRelation::Supersedes | AtomRelation::Revokes | AtomRelation::Contradicts
+            ) && atom.relation_target != [0u8; 16]
+            {
+                if let Some(target) = self.get(&atom.relation_target) {
+                    if atom.created_ms >= target.created_ms {
+                        closed.insert(target.id);
+                    }
+                }
+            }
+        }
+        self.atoms
+            .iter()
+            .filter(|a| {
+                a.created_ms <= t_ms
+                    && a.relation != AtomRelation::DerivedFrom
+                    && a.relation != AtomRelation::Revokes
+                    && !closed.contains(&a.id)
+            })
+            .collect()
+    }
+
+    /// Texts of atoms with a known window already closed at `now_ms`.
+    /// The ranker deprioritises these; it never drops them silently.
+    pub fn expired_texts(&self, now_ms: u64) -> std::collections::HashSet<String> {
+        self.atoms
+            .iter()
+            .filter(|a| a.is_expired_at(now_ms))
+            .map(|a| canonical_memory_text(&a.text))
+            .collect()
     }
 
     /// History note for a correction hit: when `text` is an atom that
@@ -701,6 +814,22 @@ impl AtomLedger {
             .map_err(|e| format!("write memory atom: {e}"))?;
         file.flush()
             .map_err(|e| format!("flush memory atom ledger: {e}"))?;
+        drop(file);
+        // D9: persist the validity window as a sidecar event.  The
+        // MAT1 record above is byte-identical to the legacy format.
+        if atom.validity_known() {
+            if let Some(dir) = path.parent() {
+                append_validity_event(
+                    dir,
+                    &atom.id,
+                    atom.valid_from_ms,
+                    atom.valid_until_ms,
+                    atom.created_ms,
+                    atom.source_id,
+                    0,
+                )?;
+            }
+        }
 
         if let Some(old) = self
             .atoms
@@ -715,6 +844,103 @@ impl AtomLedger {
     }
 }
 
+/// Append one D9 validity event.  Reason: 0 = declared with the atom,
+/// 1 = window closed by a superseding atom, 2 = declared later.
+pub fn append_validity_event(
+    output_dir: &Path,
+    atom_id: &[u8; 16],
+    valid_from_ms: Option<u64>,
+    valid_until_ms: Option<u64>,
+    created_ms: u64,
+    source_id: u64,
+    reason: u8,
+) -> Result<(), String> {
+    let path = output_dir.join(VALIDITY_FILE);
+    let needs_magic = !path.exists() || fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true);
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("open validity sidecar: {e}"))?;
+    if needs_magic {
+        file.write_all(VALIDITY_MAGIC)
+            .map_err(|e| format!("write validity magic: {e}"))?;
+    }
+    let flags = (valid_from_ms.is_some() as u8) | ((valid_until_ms.is_some() as u8) << 1);
+    let mut record = Vec::with_capacity(VALIDITY_RECORD);
+    record.extend_from_slice(atom_id);
+    record.push(flags);
+    record.extend_from_slice(&valid_from_ms.unwrap_or(0).to_le_bytes());
+    record.extend_from_slice(&valid_until_ms.unwrap_or(0).to_le_bytes());
+    record.extend_from_slice(&created_ms.to_le_bytes());
+    record.extend_from_slice(&source_id.to_le_bytes());
+    record.push(reason);
+    file.write_all(&record)
+        .map_err(|e| format!("write validity event: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("flush validity sidecar: {e}"))?;
+    Ok(())
+}
+
+/// Newest validity window per atom id from the sidecar (append order
+/// wins).  Missing or malformed sidecar = no windows, never an error:
+/// D9 must not break a legacy home.
+pub fn load_validity_windows(output_dir: &Path) -> HashMap<[u8; 16], (Option<u64>, Option<u64>)> {
+    let mut windows = HashMap::new();
+    let Ok(data) = fs::read(output_dir.join(VALIDITY_FILE)) else {
+        return windows;
+    };
+    if data.len() < 4 || &data[..4] != VALIDITY_MAGIC {
+        return windows;
+    }
+    let mut pos = 4;
+    while pos + VALIDITY_RECORD <= data.len() {
+        let mut id = [0u8; 16];
+        id.copy_from_slice(&data[pos..pos + 16]);
+        let flags = data[pos + 16];
+        let from = u64::from_le_bytes(data[pos + 17..pos + 25].try_into().unwrap_or([0; 8]));
+        let until = u64::from_le_bytes(data[pos + 25..pos + 33].try_into().unwrap_or([0; 8]));
+        windows.insert(
+            id,
+            (
+                if flags & 1 != 0 { Some(from) } else { None },
+                if flags & 2 != 0 { Some(until) } else { None },
+            ),
+        );
+        pos += VALIDITY_RECORD;
+    }
+    windows
+}
+
+/// Close an atom's validity window at `until_ms` (D9 supersession).
+/// The old atom stays in the ledger; only its window closes.  An
+/// already-earlier close is kept — history is never extended
+/// retroactively.  Returns true when an event was written.
+pub fn close_validity(
+    output_dir: &Path,
+    atom_id: &[u8; 16],
+    until_ms: u64,
+    source: &str,
+) -> Result<bool, String> {
+    let windows = load_validity_windows(output_dir);
+    let (from, until) = windows.get(atom_id).copied().unwrap_or((None, None));
+    if let Some(existing) = until {
+        if existing <= until_ms {
+            return Ok(false);
+        }
+    }
+    append_validity_event(
+        output_dir,
+        atom_id,
+        from,
+        Some(until_ms),
+        now_ms(),
+        source_hash(source),
+        1,
+    )?;
+    Ok(true)
+}
+
 /// Record an atom and infer a contradiction relation when the same subject
 /// already has a different active statement.
 #[allow(clippy::too_many_arguments)]
@@ -727,6 +953,31 @@ pub fn record_atom(
     source: &str,
     confidence: u8,
     supersedes: Option<[u8; 16]>,
+) -> Result<MemoryAtom, String> {
+    record_atom_valid(
+        output_dir, project_id, text, kind, subject, source, confidence, supersedes, None, None,
+    )
+}
+
+/// D9: record an atom with a declared validity window (when it was
+/// true in the world; either bound may be unknown).  When this atom
+/// supersedes or contradicts an earlier one and its `valid_from_ms`
+/// is known, the earlier atom's window closes at that moment — the
+/// correction stands beside the original, and the original keeps its
+/// history.  Unknown dates are never invented: without a known
+/// `valid_from_ms` no window is closed.
+#[allow(clippy::too_many_arguments)]
+pub fn record_atom_valid(
+    output_dir: &Path,
+    project_id: &[u8; 16],
+    text: &str,
+    kind: AtomKind,
+    subject: &str,
+    source: &str,
+    confidence: u8,
+    supersedes: Option<[u8; 16]>,
+    valid_from_ms: Option<u64>,
+    valid_until_ms: Option<u64>,
 ) -> Result<MemoryAtom, String> {
     let path = output_dir.join("memory_atoms.bin");
     let mut ledger = AtomLedger::load(&path);
@@ -778,8 +1029,18 @@ pub fn record_atom(
         relation,
         relation_target,
         text: text.to_string(),
+        valid_from_ms,
+        valid_until_ms,
     };
     ledger.append(&path, atom.clone())?;
+    // D9: a correction with a known start closes the replaced
+    // atom's window there.  Declared supersession only — no model
+    // decides this, and no date is invented when unknown.
+    if relation_target != [0u8; 16] {
+        if let Some(from) = valid_from_ms {
+            close_validity(output_dir, &relation_target, from, source)?;
+        }
+    }
     Ok(atom)
 }
 
@@ -825,6 +1086,8 @@ pub fn record_revocation(
         relation: AtomRelation::Revokes,
         relation_target: target_id,
         text,
+        valid_from_ms: None,
+        valid_until_ms: None,
     };
     ledger.append(&path, atom.clone())?;
     Ok(atom)
@@ -893,6 +1156,8 @@ pub fn record_supports(
             relation: AtomRelation::DerivedFrom,
             relation_target: *support,
             text: derived.text.clone(),
+            valid_from_ms: None,
+            valid_until_ms: None,
         };
         ledger.append(&path, record)?;
     }
@@ -1405,6 +1670,113 @@ mod tests {
         let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
         assert!(ledger.is_inactive_text(summary));
     }
+    #[test]
+    fn d9_window_roundtrip_and_supersession_closes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let t0 = 1_700_000_000_000u64;
+        let day = 86_400_000u64;
+        let old = record_atom_valid(
+            dir.path(),
+            &project.0,
+            "Győrben laktunk.",
+            AtomKind::Fact,
+            "lakóhely",
+            "test",
+            90,
+            None,
+            Some(t0),
+            None,
+        )
+        .unwrap();
+        record_atom_valid(
+            dir.path(),
+            &project.0,
+            "Rémen lakunk.",
+            AtomKind::Fact,
+            "lakóhely",
+            "test",
+            90,
+            None,
+            Some(t0 + 100 * day),
+            None,
+        )
+        .unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        let old_loaded = ledger.get(&old.id).unwrap();
+        // Window closed by the correction, atom itself untouched.
+        assert_eq!(old_loaded.valid_from_ms, Some(t0));
+        assert_eq!(old_loaded.valid_until_ms, Some(t0 + 100 * day));
+        assert!(old_loaded.is_valid_at(t0 + 50 * day));
+        assert!(!old_loaded.is_valid_at(t0 + 150 * day));
+        let then: Vec<&str> = ledger
+            .atoms_valid_at(t0 + 50 * day)
+            .iter()
+            .map(|a| a.text.as_str())
+            .collect();
+        assert!(then.contains(&"Győrben laktunk."));
+        assert!(!then.contains(&"Rémen lakunk."));
+    }
+
+    #[test]
+    fn d9_unknown_dates_never_invented_and_legacy_home_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        record_atom(
+            dir.path(),
+            &project.0,
+            "Régi tény.",
+            AtomKind::Fact,
+            "téma",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        record_atom(
+            dir.path(),
+            &project.0,
+            "Új tény.",
+            AtomKind::Correction,
+            "téma",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        // No validity sidecar was created: legacy behaviour exactly.
+        assert!(!dir.path().join(VALIDITY_FILE).exists());
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert!(ledger.atoms().iter().all(|a| !a.validity_known()));
+        // Unknown window = valid at any asked time.
+        assert_eq!(ledger.atoms_valid_at(1).len(), 2);
+        assert!(ledger.expired_texts(u64::MAX - 1).is_empty());
+    }
+
+    #[test]
+    fn d9_believed_at_differs_from_valid_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        // Learned now, true long ago.
+        record_atom_valid(
+            dir.path(),
+            &project.0,
+            "2023-ban Berlinben élt.",
+            AtomKind::Fact,
+            "lakóhely múlt",
+            "test",
+            90,
+            None,
+            Some(1_700_000_000_000),
+            Some(1_760_000_000_000),
+        )
+        .unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        // True in 2023 window, but not believed before it was learned.
+        assert_eq!(ledger.atoms_valid_at(1_720_000_000_000).len(), 1);
+        assert_eq!(ledger.atoms_believed_at(1_720_000_000_000).len(), 0);
+    }
+
     #[test]
     fn grape_short_prefix_fact_survives_revoked_compound_claim() {
         let dir = tempfile::tempdir().unwrap();

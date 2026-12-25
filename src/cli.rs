@@ -186,6 +186,52 @@ pub enum Cmd {
         /// may be unmarked (no [ÁLOM] marker needed).
         #[arg(long)]
         reverie: bool,
+        /// D9: when the statement became true in the world (unix ms).
+        /// Distinct from when it is learned now.  Omit when unknown —
+        /// dates are never invented.
+        #[arg(long)]
+        valid_from_ms: Option<u64>,
+        /// D9: when the statement stopped being true (unix ms).
+        #[arg(long)]
+        valid_until_ms: Option<u64>,
+    },
+    /// D9: atoms true at a moment (--believed: atoms held then).
+    AsOf {
+        /// Unix milliseconds.
+        at_ms: u64,
+        /// What the system believed then, not what was true then.
+        #[arg(long)]
+        believed: bool,
+    },
+    /// D10: atoms about a named entity (name or declared alias).
+    Entity {
+        /// Entity name or alias.
+        name: String,
+    },
+    /// The eleven dimensions D0-D10.
+    Dimensions,
+    /// D10: declare an entity (idempotent), optionally with alias.
+    EntityDeclare {
+        name: String,
+        #[arg(long, default_value = "person")]
+        kind: String,
+        /// Separates same-name entities.
+        #[arg(long, default_value = "")]
+        disambiguator: String,
+        /// Declared alias for this entity.
+        #[arg(long)]
+        alias: Option<String>,
+        #[arg(long, default_value = "agent")]
+        source: String,
+    },
+    /// D10: link an atom (32-hex id) to a named entity.
+    EntityLink {
+        atom_id: String,
+        entity_name: String,
+        #[arg(long, default_value = "subject")]
+        role: String,
+        #[arg(long, default_value = "agent")]
+        source: String,
     },
     /// Stamp the reverie provenance bit on index blocks and append-log
     /// entries that are already dream content (marker-tagged), so the

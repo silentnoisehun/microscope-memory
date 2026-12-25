@@ -104,6 +104,8 @@ pub mod companions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cryo;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod dimensions;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod enforcement;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod executive;

@@ -4130,6 +4130,8 @@ async fn async_main() {
             override_justification,
             actor,
             reverie,
+            valid_from_ms,
+            valid_until_ms,
         } => {
             // Enforcement gate (daily path): a commitment forbidding
             // `memory_store` in this layer hard-blocks the store before
@@ -4186,7 +4188,7 @@ async fn async_main() {
                     })
                     .unwrap_or_default();
                 let atom_result = if support_ids.is_empty() {
-                    microscope_memory::memory_atom::record_atom(
+                    microscope_memory::memory_atom::record_atom_valid(
                         Path::new(&config.paths.output_dir),
                         &config.project_id.0,
                         &text,
@@ -4195,6 +4197,8 @@ async fn async_main() {
                         &source,
                         confidence,
                         supersedes_id,
+                        valid_from_ms,
+                        valid_until_ms,
                     )
                 } else {
                     microscope_memory::memory_atom::record_derived(
@@ -6582,6 +6586,151 @@ async fn async_main() {
                     "INFO".cyan().bold()
                 );
             }
+        }
+        Cmd::Dimensions => {
+            for (name, meaning) in microscope_memory::dimensions::DIMENSIONS {
+                println!("  {name}  {meaning}");
+            }
+        }
+        Cmd::AsOf { at_ms, believed } => {
+            let ledger = microscope_memory::memory_atom::AtomLedger::load(
+                Path::new(&config.paths.output_dir)
+                    .join("memory_atoms.bin")
+                    .as_path(),
+            );
+            let atoms = if believed {
+                ledger.atoms_believed_at(at_ms)
+            } else {
+                ledger.atoms_valid_at(at_ms)
+            };
+            println!(
+                "  {} {} atoms at {at_ms}",
+                "AS-OF".cyan().bold(),
+                atoms.len()
+            );
+            for atom in atoms {
+                println!(
+                    "  [{}] {} (valid {:?}..{:?}, learned {})",
+                    atom.kind.as_str(),
+                    atom.text,
+                    atom.valid_from_ms,
+                    atom.valid_until_ms,
+                    atom.created_ms
+                );
+            }
+        }
+        Cmd::Entity { name } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let entities = microscope_memory::dimensions::EntityLedger::load(output_dir);
+            let ledger = microscope_memory::memory_atom::AtomLedger::load(
+                output_dir.join("memory_atoms.bin").as_path(),
+            );
+            let matches = entities.resolve_name(&name);
+            println!(
+                "  {} '{}' -> {} entit{}",
+                "ENTITY".cyan().bold(),
+                name,
+                matches.len(),
+                if matches.len() == 1 { "y" } else { "ies" }
+            );
+            for entity in &matches {
+                println!(
+                    "  {} ({}{})",
+                    entity.name,
+                    entity.kind,
+                    if entity.disambiguator.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {}", entity.disambiguator)
+                    }
+                );
+                for edge in entities.neighbours(entity.id) {
+                    println!("    relation {} (provenance atom recorded)", edge.kind);
+                }
+            }
+            for atom_id in entities.entity_channel(&name) {
+                if let Some(atom) = ledger.get(&atom_id) {
+                    println!("  [{}] {}", atom.kind.as_str(), atom.text);
+                }
+            }
+        }
+        Cmd::EntityDeclare {
+            name,
+            kind,
+            disambiguator,
+            alias,
+            source,
+        } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            match microscope_memory::dimensions::declare_entity(
+                output_dir,
+                &config.project_id.0,
+                &name,
+                &kind,
+                &disambiguator,
+                &source,
+            ) {
+                Ok(entity) => {
+                    println!(
+                        "  {} {} ({}) id={}",
+                        "ENTITY".cyan().bold(),
+                        entity.name,
+                        entity.kind,
+                        entity.id_hex()
+                    );
+                    if let Some(alias) = alias {
+                        if let Err(e) = microscope_memory::dimensions::add_alias(
+                            output_dir, entity.id, &alias, &source,
+                        ) {
+                            eprintln!("  {} alias: {}", "ERR".red(), e);
+                            std::process::exit(1);
+                        }
+                        println!("  alias '{alias}' declared");
+                    }
+                }
+                Err(e) => {
+                    eprintln!("  {} entity: {}", "ERR".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::EntityLink {
+            atom_id,
+            entity_name,
+            role,
+            source,
+        } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let entities = microscope_memory::dimensions::EntityLedger::load(output_dir);
+            let matches = entities.resolve_name(&entity_name);
+            if matches.len() != 1 {
+                eprintln!(
+                    "  {} entity '{}' resolves to {} entities; declare/disambiguate first",
+                    "ERR".red(),
+                    entity_name,
+                    matches.len()
+                );
+                std::process::exit(1);
+            }
+            let Some(atom) = parse_atom_id_hex(&atom_id) else {
+                eprintln!("  {} atom id must be 32 hex chars", "ERR".red());
+                std::process::exit(1);
+            };
+            if let Err(e) = microscope_memory::dimensions::link_atom(
+                output_dir,
+                atom,
+                matches[0].id,
+                &role,
+                &source,
+            ) {
+                eprintln!("  {} link: {}", "ERR".red(), e);
+                std::process::exit(1);
+            }
+            println!(
+                "  {} atom linked to {}",
+                "ENTITY".cyan().bold(),
+                matches[0].name
+            );
         }
         Cmd::StoreData { pairs, importance } => {
             let output_dir = Path::new(&config.paths.output_dir);

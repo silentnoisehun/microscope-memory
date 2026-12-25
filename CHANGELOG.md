@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **D9 time + D10 entity dimensions** (`src/memory_atom.rs`, `src/dimensions.rs`, `src/retrieval.rs`, CLI): the eleven dimensions are complete — D0–D8 zoom, D9 validity windows on atoms (`valid_from_ms`/`valid_until_ms`, distinct from learned time; supersession closes the old window, dates never invented, as-of and believed-at queries), D10 thin entity layer (declared aliases, same-name collisions kept separate, mention/relation edges with provenance, merge only as a recorded event, identity entities protected from merges). Append-only sidecars (`VAL1`, `ENT1`); `MAT1` unchanged, legacy homes need no migration. Frozen synthetic measurement: as-of 40/40 vs legacy latest-wins 20/40; alias channel 10/10 vs name-only 0/10; reflections cap still last, share exactly 2. See `docs/DIMENSIONS_D9_D10.md`. MCP wiring and BM25 channel are named next steps, not bundled.
+
 ## [2.1.1] - 2026-12-20
 
 ### Fixed

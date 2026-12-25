@@ -450,6 +450,56 @@ where
 
 /// Reflections cap for ranked hits at return size `k`. No-op on open
 /// identity questions and with `MICROSCOPE_REFLECTIONS_CAP=0`.
+/// D9 (time) selection step, run before the reflections cap (the cap
+/// stays last on every surface).
+///
+/// * Explicit as-of (`as_of_ms = Some(t)`): hits whose atom has a
+///   known window not containing `t` are dropped — the caller asked
+///   what was true then.  Hits with no atom or no known window stay:
+///   unknown is open, never an invented date.
+/// * Present recall (`as_of_ms = None`): known-expired hits are
+///   deprioritised to the end of the pool, never silently dropped —
+///   history remains reachable, it just stops outranking the present.
+pub fn apply_validity(
+    hits: Vec<RankedHit>,
+    ledger: &crate::memory_atom::AtomLedger,
+    as_of_ms: Option<u64>,
+    now_ms: u64,
+) -> Vec<RankedHit> {
+    let atom_for = |text: &str| {
+        ledger
+            .atoms()
+            .iter()
+            .filter(|a| crate::memory_atom::atom_text_matches(text, &a.text))
+            .max_by_key(|a| a.created_ms)
+    };
+    match as_of_ms {
+        Some(t) => hits
+            .into_iter()
+            .filter(|hit| match atom_for(&hit.text) {
+                Some(atom) if atom.validity_known() => atom.is_valid_at(t),
+                _ => true,
+            })
+            .collect(),
+        None => {
+            let mut current = Vec::with_capacity(hits.len());
+            let mut expired = Vec::new();
+            for hit in hits {
+                let is_expired = atom_for(&hit.text)
+                    .map(|atom| atom.is_expired_at(now_ms))
+                    .unwrap_or(false);
+                if is_expired {
+                    expired.push(hit);
+                } else {
+                    current.push(hit);
+                }
+            }
+            current.extend(expired);
+            current
+        }
+    }
+}
+
 pub fn apply_reflections_cap(hits: Vec<RankedHit>, query: &str, k: usize) -> Vec<RankedHit> {
     let Some(cap) = reflections_cap_for(query) else {
         return hits;
@@ -3222,6 +3272,84 @@ mod tests {
         assert_eq!(hits[0].distance, 0.1, "core memory stays");
         assert!(hits[1].distance > 10.0, "plain LINK must be demoted");
         assert_eq!(hits[2].distance, 0.3, "quoted shape stays");
+    }
+
+    #[test]
+    fn d9_validity_step_keeps_cap_last_and_share_bounded() {
+        // Expired fact deprioritised in present recall, dropped only
+        // on explicit as-of; reflections cap still runs last and the
+        // self-echo share stays at the cap.
+        let dir = tempfile::tempdir().unwrap();
+        let project = [0u8; 16];
+        let t0 = 1_700_000_000_000u64;
+        let day = 86_400_000u64;
+        crate::memory_atom::record_atom_valid(
+            dir.path(),
+            &project,
+            "Régi lakóhely Győr.",
+            crate::memory_atom::AtomKind::Fact,
+            "lakóhely",
+            "test",
+            90,
+            None,
+            Some(t0),
+            Some(t0 + 100 * day),
+        )
+        .unwrap();
+        crate::memory_atom::record_atom_valid(
+            dir.path(),
+            &project,
+            "Új lakóhely Rém.",
+            crate::memory_atom::AtomKind::Fact,
+            "lakóhely",
+            "test",
+            90,
+            None,
+            Some(t0 + 100 * day),
+            None,
+        )
+        .unwrap();
+        let ledger = crate::memory_atom::AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        let reflections_id = crate::layer_to_id("reflections");
+        let long_term_id = crate::layer_to_id("long_term");
+        let mut hits = vec![
+            hit_layer(0.1, 1, "Régi lakóhely Győr.", long_term_id, 5),
+            hit_layer(0.2, 2, "Új lakóhely Rém.", long_term_id, 5),
+        ];
+        for i in 0..12 {
+            hits.push(hit_layer(
+                0.3 + i as f32 * 0.01,
+                10 + i,
+                &format!("reflexió {i}"),
+                reflections_id,
+                5,
+            ));
+            // Enough non-reflection sources that the cap can fill
+            // the top-10 without its overflow rule.
+            hits.push(hit_layer(
+                0.31 + i as f32 * 0.01,
+                30 + i,
+                &format!("forrás {i}"),
+                long_term_id,
+                5,
+            ));
+        }
+        // Present recall at t0+150d: expired demoted behind current,
+        // not dropped; cap last -> exactly 2 reflections in top-10.
+        let present = apply_validity(hits.clone(), &ledger, None, t0 + 150 * day);
+        assert_eq!(present[0].text, "Új lakóhely Rém.");
+        assert!(present.iter().any(|h| h.text == "Régi lakóhely Győr."));
+        let capped = apply_reflections_cap(present, "hol lakunk", 10);
+        let refl = capped
+            .iter()
+            .take(10)
+            .filter(|h| h.layer_id == reflections_id)
+            .count();
+        assert_eq!(refl, 2);
+        // Explicit as-of t0+50d: new fact not yet true, old fact stays.
+        let past = apply_validity(hits, &ledger, Some(t0 + 50 * day), t0 + 150 * day);
+        assert!(past.iter().any(|h| h.text == "Régi lakóhely Győr."));
+        assert!(!past.iter().any(|h| h.text == "Új lakóhely Rém."));
     }
 
     #[test]

@@ -455,7 +455,7 @@ The shadow term prevents growth toward areas with weak evidence, without blockin
 
 ## ⚡ Performance
 
-### v0.8.x → v1.2.0 Optimisation Gains
+### v0.8.x → v1.2.0 Optimization Gains
 
 All figures are measured on release builds (in-process A/B runs, warm-up discarded):
 
@@ -475,7 +475,7 @@ These are single-observation measurements from `BENCHMARKS.md` — recorded on o
 
 | Operation | Avg | Cold | Notes |
 |---|---|---|---|
-| In-process spatial query | ~112 µs | — | 3D nearest-neighbour lookup |
+| In-process spatial query | ~112 µs | — | 3D nearest-neighbor lookup |
 | Warm `find` (28,679 blocks) | ~186 ms | — | Full text search across all depths |
 | Cold `find` | — | ~3.6 s | First call, file system + mmap |
 | MCP session (stdio, warm) | ~113 µs | — | From the optimization table above |

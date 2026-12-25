@@ -176,3 +176,15 @@ selfhood.
   no claim about consciousness — the last dimension's place is
   held, its presence is not claimed. Atoms never self-linked have
   no D11 position.
+- Correction attribution (2026-12-25, silent-regression fix):
+  CLI/MCP corrections, supersessions and revocations are fail-closed
+  — declared reason + actor mandatory, stored in COR1
+  (`memory_corrections.bin`); rejected corrections write nothing.
+  Every recall surface embedding a corrected claim, D1/D2 summaries
+  included, carries a `[history: …]` flag with reason/actor
+  (20 isolated cases: unmarked 20/20 before, 0/20 after).
+  Pre-attribution corrections are `legacy_unattributed`: never
+  back-filled by invention, weaker/contested on D11 until
+  reconfirmed. `correction-check --strict` exits non-zero while any
+  remain. Internal consolidation writes that infer a contradiction
+  without attribution surface the same legacy flag on recall.

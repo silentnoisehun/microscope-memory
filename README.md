@@ -5,7 +5,7 @@
 # 🧠 Microscope Memory
 
 **A living, self-organizing cognitive memory engine for AI agents.**  
-Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 100,638 lines of pure Rust (`src/**/*.rs`, 117 files, counted 2026-12-25).
+Not a database. Not a vector store. A *system that learns, dreams, and remembers* — written in 101,419 lines of pure Rust (`src/**/*.rs`, 117 files, counted 2026-12-25).
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22983478.svg)](https://doi.org/10.5281/zenodo.22983478)
 [![Rust](https://img.shields.io/badge/Rust-1.91%2B-d74032?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
@@ -153,7 +153,7 @@ Known weaknesses from the same probe, kept visible: displayed distances were mat
 
 ### Tests
 
-`cargo test --lib`: **726 passed, 0 failed** on 2026-12-25 (after the D9/D10/D11 and BM25 work), plus **35 integration tests** in `tests/integration.rs`. CI additionally runs 18 named integration test binaries in total (including `integration` itself; the list is in `.github/workflows/ci.yml`). Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes. This is the one canonical test count; other sections link back here instead of repeating it.
+`cargo test --lib`: **729 passed, 0 failed** on 2026-12-25 (after the D9/D10/D11 and BM25 work), plus **35 integration tests** in `tests/integration.rs`. CI additionally runs 18 named integration test binaries in total (including `integration` itself; the list is in `.github/workflows/ci.yml`). Earlier environmental failures (missing Python/HF offline access, a flaky performance test) are not counted as passes. This is the one canonical test count; other sections link back here instead of repeating it.
 
 ### December 18, 2026 — Claim-level revocation, per-claim provenance, atomic archetypes
 
@@ -220,6 +220,22 @@ were built and measured the same day (`src/dimensions.rs`,
   (declared importance ≥ 8) returned exactly the 10 important
   experienced atoms, most important first.
 
+- **Correction attribution (silent-regression guard).** A correction,
+  supersession, or revocation through CLI/MCP is fail-closed: a
+  declared reason (min 8 chars) and actor (or explicit `unknown`)
+  are mandatory and stored in the COR1 sidecar
+  (`memory_corrections.bin`); a rejected correction writes nothing.
+  Recall flags every surface embedding a corrected claim — including
+  D1/D2 summary blocks — with `[history: …]`, reason and actor, so a
+  corrected error never resurfaces unmarked (gatekeeper test, 20
+  isolated cases: unmarked **20/20 before → 0/20 after**).
+  Corrections recorded before attribution existed are marked
+  `legacy_unattributed` — no reason or actor is invented
+  retroactively, and those points stay weaker/contested on the D11
+  axis until reconfirmed. `correction-check --strict` exits non-zero
+  while any legacy-unattributed correction or unmarked corrected
+  surface remains.
+
 The last dimension is held, not built: Máté's words are that the self
 is the twelfth and *"az utolsó az öntudat"* — the last is
 consciousness, hidden, not buildable, something that emerges if it
@@ -261,7 +277,7 @@ runs in CI and in the gatekeeper audit. The lib-test count below is
 measured by `cargo test --lib` and pinned by a marker the check
 verifies against both places it appears.
 
-<!-- readme-sync: lib-tests=726 -->
+<!-- readme-sync: lib-tests=729 -->
 
 ---
 
@@ -285,7 +301,7 @@ Note on measurement scope: the LongMemEval-S retrieval benchmark above isolates 
 | Depths / Layers | 9 (D0–D8 zoom) + D9 time, D10 entity, D11 self / 12 |
 | Binary size | about 16 MB (local Linux release build, 2026-12-12; platform builds in Releases) |
 | WASM bundle | 151.6 KB |
-| Tests | 726 library tests + 35 integration tests (2026-12-25; CI runs 18 named integration test binaries in total, see `.github/workflows/ci.yml`) |
+| Tests | 729 library tests + 35 integration tests (2026-12-25; CI runs 18 named integration test binaries in total, see `.github/workflows/ci.yml`) |
 
 ### Block Distribution (demo corpus)
 
@@ -691,7 +707,7 @@ const results = mem.recall("quantum computing", 5);
 
 ### Unit Tests
 ```bash
-cargo test            # Library tests (726 lib, 2026-12-25) + integration (35); CI runs 18 named integration test binaries in total (see .github/workflows/ci.yml)
+cargo test            # Library tests (729 lib, 2026-12-25) + integration (35); CI runs 18 named integration test binaries in total (see .github/workflows/ci.yml)
 cargo test --lib      # Library tests only
 cargo test --test integration
 ```

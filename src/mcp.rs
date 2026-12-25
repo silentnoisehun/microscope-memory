@@ -639,6 +639,24 @@ fn tool_store(config: &Config, args: &Value) -> Result<String, String> {
                 .ok_or("supersedes must be a 32-character hexadecimal atom id")?,
         ),
     };
+    let correction_reason = match args.get("correction_reason") {
+        None => None,
+        Some(value) => Some(value.as_str().ok_or("correction_reason must be a string")?),
+    };
+    let correction_actor = match args.get("actor") {
+        None => None,
+        Some(value) => Some(value.as_str().ok_or("actor must be a string")?),
+    };
+    // Fail-closed correction attribution before any write.
+    if crate::memory_atom::would_be_correction(
+        Path::new(&config.paths.output_dir),
+        text,
+        kind,
+        subject,
+        supersedes,
+    ) {
+        crate::memory_atom::validate_correction_attribution(correction_reason, correction_actor)?;
+    }
     let supports: Vec<[u8; 16]> = match args.get("supports") {
         None => Vec::new(),
         Some(value) => value
@@ -736,7 +754,7 @@ fn tool_store(config: &Config, args: &Value) -> Result<String, String> {
         }
     }
 
-    let atom = crate::memory_atom::record_atom(
+    let atom = crate::memory_atom::record_atom_valid_attributed(
         Path::new(&config.paths.output_dir),
         &config.project_id.0,
         text,
@@ -745,6 +763,10 @@ fn tool_store(config: &Config, args: &Value) -> Result<String, String> {
         source,
         confidence,
         supersedes,
+        None,
+        None,
+        correction_reason,
+        correction_actor,
     ).map_err(|e| format!("PARTIAL STORE: memory content was appended, but atom metadata failed: {e}. Do not blindly retry; inspect and repair the atom ledger."))?;
 
     if !supports.is_empty() {

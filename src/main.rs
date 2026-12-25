@@ -1015,6 +1015,9 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
         );
         if narrative.session_count <= 3 || narrative.session_count.is_multiple_of(10) {
             println!("  {} {}", "NARRATIVE:".cyan(), narrative.narrative);
+            if let Some(note) = history_ledger.history_note_for_text(&narrative.narrative) {
+                println!("    {note}");
+            }
         }
         trace_phase(
             "  learn: narrative update",
@@ -1085,10 +1088,11 @@ fn recall_with_ctx(ctx: &mut RecallContext, config: &Config, query: &str, k: usi
             let t_be = Instant::now();
             if let Some(ep) = nm.build_episode(config, reader, output_dir, query, &all_results) {
                 if nm.episodes.len() <= 3 || nm.episodes.len().is_multiple_of(5) {
-                    println!(
-                        "{}",
-                        microscope_memory::narrative_memory::format_episode(&ep)
-                    );
+                    let episode_text = microscope_memory::narrative_memory::format_episode(&ep);
+                    println!("{episode_text}");
+                    if let Some(note) = history_ledger.history_note_for_text(&episode_text) {
+                        println!("    {note}");
+                    }
                 }
             }
             trace_phase(
@@ -4132,7 +4136,33 @@ async fn async_main() {
             reverie,
             valid_from_ms,
             valid_until_ms,
+            correction_reason,
         } => {
+            // Fail-closed correction attribution, checked before any
+            // write: a correction without declared reason/actor
+            // writes nothing (no append log, no atom).
+            {
+                let kind_parsed = microscope_memory::memory_atom::AtomKind::parse(&kind)
+                    .unwrap_or(microscope_memory::memory_atom::AtomKind::Observation);
+                let supersedes_pre = supersedes.as_deref().and_then(parse_atom_id_hex);
+                if !reverie
+                    && microscope_memory::memory_atom::would_be_correction(
+                        Path::new(&config.paths.output_dir),
+                        &text,
+                        kind_parsed,
+                        subject.as_deref().unwrap_or(""),
+                        supersedes_pre,
+                    )
+                {
+                    if let Err(e) = microscope_memory::memory_atom::validate_correction_attribution(
+                        correction_reason.as_deref(),
+                        Some(actor.as_str()),
+                    ) {
+                        eprintln!("  {} store: {}", "ERR".red(), e);
+                        std::process::exit(1);
+                    }
+                }
+            }
             // Enforcement gate (daily path): a commitment forbidding
             // `memory_store` in this layer hard-blocks the store before
             // anything is written (append log, atom, spine-bus tick).
@@ -4188,7 +4218,7 @@ async fn async_main() {
                     })
                     .unwrap_or_default();
                 let atom_result = if support_ids.is_empty() {
-                    microscope_memory::memory_atom::record_atom_valid(
+                    microscope_memory::memory_atom::record_atom_valid_attributed(
                         Path::new(&config.paths.output_dir),
                         &config.project_id.0,
                         &text,
@@ -4199,6 +4229,8 @@ async fn async_main() {
                         supersedes_id,
                         valid_from_ms,
                         valid_until_ms,
+                        correction_reason.as_deref(),
+                        Some(actor.as_str()),
                     )
                 } else {
                     microscope_memory::memory_atom::record_derived(
@@ -4287,18 +4319,20 @@ async fn async_main() {
         Cmd::Revoke {
             atom_id,
             reason,
+            actor,
             source,
         } => {
             let Some(target) = parse_atom_id_hex(&atom_id) else {
                 eprintln!("  {} revoke: atom id must be 32 hex chars", "ERR".red());
                 std::process::exit(1);
             };
-            match microscope_memory::memory_atom::record_revocation(
+            match microscope_memory::memory_atom::record_revocation_attributed(
                 Path::new(&config.paths.output_dir),
                 &config.project_id.0,
                 target,
                 &source,
-                &reason,
+                reason.as_deref().unwrap_or(""),
+                actor.as_deref(),
             ) {
                 Ok(atom) => println!(
                     "  {} revoked {} (record {})",
@@ -6585,6 +6619,74 @@ async fn async_main() {
                     "{} Binary visualization exported. (Zero JSON: No web server started)",
                     "INFO".cyan().bold()
                 );
+            }
+        }
+        Cmd::CorrectionCheck {
+            strict,
+            mark_legacy,
+        } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            if mark_legacy {
+                match microscope_memory::memory_atom::mark_legacy_unattributed(output_dir) {
+                    Ok(n) => println!(
+                        "  {} legacy_unattributed markers written: {n} (no reason/actor invented)",
+                        "CORRECTION".cyan().bold()
+                    ),
+                    Err(e) => {
+                        eprintln!("  {} correction-check: {}", "ERR".red(), e);
+                        std::process::exit(1);
+                    }
+                }
+            }
+            let ledger = microscope_memory::memory_atom::AtomLedger::load(
+                output_dir.join("memory_atoms.bin").as_path(),
+            );
+            let legacy = ledger.legacy_unattributed_count();
+            // Surface = derived summary texts embedding a corrected
+            // claim.  Exact inactive texts are filtered/redacted by
+            // recall itself, and DerivedFrom provenance duplicates of
+            // them are records, not views.
+            let inactive = ledger.inactive_texts();
+            let texts: Vec<&str> = ledger
+                .atoms()
+                .iter()
+                .filter(|a| a.relation == microscope_memory::memory_atom::AtomRelation::DerivedFrom)
+                .map(|a| a.text.as_str())
+                .filter(|t| {
+                    let canonical = microscope_memory::memory_atom::canonical_memory_text(t);
+                    // Correction atoms themselves are flagged by
+                    // annotate_history on recall; strict surface is
+                    // summaries embedding a corrected claim.
+                    !inactive.contains(&canonical)
+                        && !ledger.atoms().iter().any(|a| {
+                            a.is_correction_like()
+                                && microscope_memory::memory_atom::canonical_memory_text(&a.text)
+                                    == canonical
+                        })
+                })
+                .collect();
+            let violations = ledger.silent_regression_violations(&texts);
+            println!(
+                "  {} atoms={} legacy_unattributed={} (contested until reconfirmed) unmarked_corrected_surfaces={}",
+                "CORRECTION".cyan().bold(),
+                ledger.atoms().len(),
+                legacy,
+                violations.len()
+            );
+            for v in violations.iter().take(20) {
+                println!(
+                    "    UNMARKED: {} {}",
+                    microscope_memory::safe_truncate(v, 160),
+                    ledger.history_note_for_text(v).unwrap_or_default()
+                );
+            }
+            if strict && (legacy > 0 || !violations.is_empty()) {
+                eprintln!(
+                    "  {} correction-check strict: FAIL (legacy_unattributed={legacy}, unmarked={})",
+                    "ERR".red(),
+                    violations.len()
+                );
+                std::process::exit(1);
             }
         }
         Cmd::Dimensions => {

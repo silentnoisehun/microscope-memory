@@ -29,6 +29,13 @@ const MAGIC: &[u8; 4] = b"MAT1";
 /// the newest event for an atom is its current window.
 const VALIDITY_MAGIC: &[u8; 4] = b"VAL1";
 pub const VALIDITY_FILE: &str = "memory_atom_validity.bin";
+/// COR1 sidecar: correction attribution events (reason + actor), or an
+/// explicit `legacy_unattributed` marker for corrections recorded
+/// before attribution was forced.  Legacy markers never invent a
+/// reason or actor retroactively; those corrections stay weaker /
+/// contested on the D11 self axis until reconfirmed with attribution.
+pub const CORRECTIONS_FILE: &str = "memory_corrections.bin";
+const CORRECTIONS_MAGIC: &[u8; 4] = b"COR1";
 // atom_id(16) flags(1) valid_from_ms(8) valid_until_ms(8) created_ms(8)
 // source_id(8) reason(1)
 const VALIDITY_RECORD: usize = 16 + 1 + 8 + 8 + 8 + 8 + 1;
@@ -124,6 +131,13 @@ pub struct MemoryAtom {
     /// D9: when the statement stopped being true, if known.
     /// `None` = open or unknown window.
     pub valid_until_ms: Option<u64>,
+    /// COR1: declared reason for a correction/supersedes/revokes.
+    pub correction_reason: Option<String>,
+    /// COR1: declared actor who made the correction.  The explicit
+    /// value "unknown" is a declaration, not a missing field.
+    pub correction_actor: Option<String>,
+    /// COR1: explicitly marked legacy correction with no attribution.
+    pub legacy_marker: bool,
 }
 
 impl MemoryAtom {
@@ -161,6 +175,35 @@ impl MemoryAtom {
     /// Known-expired at `now_ms` (a declared window that has closed).
     pub fn is_expired_at(&self, now_ms: u64) -> bool {
         matches!(self.valid_until_ms, Some(until) if until <= now_ms)
+    }
+
+    pub fn is_correction_like(&self) -> bool {
+        self.kind == AtomKind::Correction
+            || matches!(
+                self.relation,
+                AtomRelation::Contradicts | AtomRelation::Supersedes | AtomRelation::Revokes
+            )
+    }
+
+    /// Correction with no structural reason/actor: legacy, weaker and
+    /// contested until reconfirmed.  Never back-filled by invention.
+    pub fn legacy_unattributed(&self) -> bool {
+        self.is_correction_like()
+            && (self.legacy_marker
+                || self.correction_reason.is_none()
+                || self.correction_actor.is_none())
+    }
+
+    pub fn attribution_label(&self) -> String {
+        if self.legacy_unattributed() {
+            "legacy_unattributed (contested until reconfirmed)".to_string()
+        } else {
+            format!(
+                "reason: {}; actor: {}",
+                self.correction_reason.as_deref().unwrap_or("unknown"),
+                self.correction_actor.as_deref().unwrap_or("unknown")
+            )
+        }
     }
 }
 
@@ -403,6 +446,9 @@ impl AtomLedger {
                 text,
                 valid_from_ms: None,
                 valid_until_ms: None,
+                correction_reason: None,
+                correction_actor: None,
+                legacy_marker: false,
             };
             let replace = latest
                 .get(&id)
@@ -427,6 +473,18 @@ impl AtomLedger {
                     if let Some((from, until)) = windows.get(&atom.id) {
                         atom.valid_from_ms = *from;
                         atom.valid_until_ms = *until;
+                    }
+                }
+            }
+        }
+        if let Some(dir) = path.parent() {
+            let events = load_correction_events(dir);
+            if !events.is_empty() {
+                for atom in &mut atoms {
+                    if let Some(ev) = events.get(&atom.id) {
+                        atom.correction_reason = ev.reason.clone();
+                        atom.correction_actor = ev.actor.clone();
+                        atom.legacy_marker = ev.legacy_unattributed;
                     }
                 }
             }
@@ -514,25 +572,103 @@ impl AtomLedger {
     /// independent of how the question is asked. The replaced claim is
     /// labelled history, never presented as current fact.
     pub fn history_note_for_text(&self, text: &str) -> Option<String> {
-        let atom = self
+        if text.contains("[history:") {
+            return None;
+        }
+        // 1. The hit is the correction itself: name what it replaced,
+        //    with its attribution (or legacy_unattributed, contested).
+        if let Some(atom) = self
             .atoms
             .iter()
             .filter(|a| {
                 matches!(
                     a.relation,
-                    AtomRelation::Contradicts | AtomRelation::Supersedes
+                    AtomRelation::Contradicts | AtomRelation::Supersedes | AtomRelation::Revokes
                 ) && a.relation_target != [0u8; 16]
                     && atom_text_matches(text, &a.text)
             })
-            .max_by_key(|a| a.created_ms)?;
-        let target = self.get(&atom.relation_target)?;
-        if canonical_memory_text(&target.text) == canonical_memory_text(text) {
-            return None;
+            .max_by_key(|a| a.created_ms)
+        {
+            if let Some(target) = self.get(&atom.relation_target) {
+                if canonical_memory_text(&target.text) != canonical_memory_text(text) {
+                    let replaced: String = target.text.chars().take(240).collect();
+                    return Some(format!(
+                        "[history: this correction replaced an earlier claim: \"{replaced}\" | {}]",
+                        atom.attribution_label()
+                    ));
+                }
+            }
         }
-        let replaced: String = target.text.chars().take(240).collect();
-        Some(format!(
-            "[history: this correction replaced an earlier claim: \"{replaced}\"]"
-        ))
+        // 2. Silent-regression guard (2026-12-25): the hit is a summary
+        //    block (D1/D2) or any larger text embedding a corrected,
+        //    now-inactive claim.  The old value must never surface
+        //    unmarked just because it rides inside a summary.
+        let inactive_ids = self.inactive_ids();
+        let canonical = canonical_memory_text(text);
+        for atom in &self.atoms {
+            if !inactive_ids.contains(&atom.id) || atom.relation == AtomRelation::DerivedFrom {
+                continue;
+            }
+            let claim = canonical_memory_text(&atom.text);
+            if claim.chars().count() < 24 || canonical == claim {
+                // Exact inactive hit is case 3 below; short claims are
+                // too ambiguous to flag inside other texts.
+                if canonical != claim {
+                    continue;
+                }
+            }
+            let embedded =
+                canonical.contains(&claim) || redact_claim_tokens(&canonical, &claim) != canonical;
+            if !embedded {
+                continue;
+            }
+            // Who corrected it?  Newest correction targeting this atom.
+            let corrector = self
+                .atoms
+                .iter()
+                .filter(|a| {
+                    a.relation_target == atom.id
+                        && matches!(
+                            a.relation,
+                            AtomRelation::Contradicts
+                                | AtomRelation::Supersedes
+                                | AtomRelation::Revokes
+                        )
+                })
+                .max_by_key(|a| a.created_ms);
+            let label = corrector
+                .map(|a| a.attribution_label())
+                .unwrap_or_else(|| "legacy_unattributed (contested until reconfirmed)".to_string());
+            let shown: String = claim.chars().take(240).collect();
+            return Some(format!(
+                "[history: replaced claim embedded in this summary, not current fact: \"{shown}\" | {label}]"
+            ));
+        }
+        None
+    }
+
+    /// Strict silent-regression check over surface texts (summary
+    /// views, CLI hits): every text embedding a corrected inactive
+    /// claim must carry a [history: flag (or [visszavonva] redaction).
+    /// Returns the offending texts; empty = no corrected error
+    /// surfaces unmarked.
+    pub fn silent_regression_violations<'a>(&self, texts: &[&'a str]) -> Vec<&'a str> {
+        texts
+            .iter()
+            .copied()
+            .filter(|text| {
+                !text.contains("[history:")
+                    && !text.contains("[visszavonva]")
+                    && self.history_note_for_text(text).is_some()
+            })
+            .collect()
+    }
+
+    pub fn legacy_unattributed_count(&self) -> usize {
+        self.atoms
+            .iter()
+            .filter(|a| a.legacy_unattributed())
+            .count()
     }
 
     /// True when this statement is superseded or contradicted by a newer atom.
@@ -831,6 +967,25 @@ impl AtomLedger {
             }
         }
 
+        if atom.is_correction_like()
+            && (atom.correction_reason.is_some()
+                || atom.correction_actor.is_some()
+                || atom.legacy_marker)
+        {
+            if let Some(dir) = path.parent() {
+                append_correction_event(
+                    dir,
+                    &atom.id,
+                    &atom.relation_target,
+                    atom.correction_reason.as_deref(),
+                    atom.correction_actor.as_deref(),
+                    atom.legacy_marker,
+                    atom.created_ms,
+                    atom.valid_from_ms,
+                )?;
+            }
+        }
+
         if let Some(old) = self
             .atoms
             .iter_mut()
@@ -941,6 +1096,168 @@ pub fn close_validity(
     Ok(true)
 }
 
+#[derive(Clone, Debug)]
+pub struct CorrectionEvent {
+    pub reason: Option<String>,
+    pub actor: Option<String>,
+    pub legacy_unattributed: bool,
+}
+
+/// Append one COR1 event: atom_id(16) target_id(16) flags(1)
+/// created_ms(8) valid_from_ms(8, 0=unknown) reason_len(2) actor_len(2)
+/// reason actor.  Flags: 1=legacy_unattributed, 2=has valid_from.
+#[allow(clippy::too_many_arguments)]
+pub fn append_correction_event(
+    output_dir: &Path,
+    atom_id: &[u8; 16],
+    target_id: &[u8; 16],
+    reason: Option<&str>,
+    actor: Option<&str>,
+    legacy_unattributed: bool,
+    created_ms: u64,
+    valid_from_ms: Option<u64>,
+) -> Result<(), String> {
+    let path = output_dir.join(CORRECTIONS_FILE);
+    let needs_magic = !path.exists() || fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true);
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("open corrections sidecar: {e}"))?;
+    if needs_magic {
+        file.write_all(CORRECTIONS_MAGIC)
+            .map_err(|e| format!("write corrections magic: {e}"))?;
+    }
+    let reason = reason.unwrap_or("");
+    let actor = actor.unwrap_or("");
+    let flags = (legacy_unattributed as u8) | ((valid_from_ms.is_some() as u8) << 1);
+    let mut record = Vec::new();
+    record.extend_from_slice(atom_id);
+    record.extend_from_slice(target_id);
+    record.push(flags);
+    record.extend_from_slice(&created_ms.to_le_bytes());
+    record.extend_from_slice(&valid_from_ms.unwrap_or(0).to_le_bytes());
+    record.extend_from_slice(&(reason.len() as u16).to_le_bytes());
+    record.extend_from_slice(&(actor.len() as u16).to_le_bytes());
+    record.extend_from_slice(reason.as_bytes());
+    record.extend_from_slice(actor.as_bytes());
+    file.write_all(&record)
+        .map_err(|e| format!("write correction event: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("flush corrections sidecar: {e}"))?;
+    Ok(())
+}
+
+pub fn load_correction_events(output_dir: &Path) -> HashMap<[u8; 16], CorrectionEvent> {
+    let mut events = HashMap::new();
+    let Ok(data) = fs::read(output_dir.join(CORRECTIONS_FILE)) else {
+        return events;
+    };
+    if data.len() < 4 || &data[..4] != CORRECTIONS_MAGIC {
+        return events;
+    }
+    let mut pos = 4usize;
+    while pos + 53 <= data.len() {
+        let mut id = [0u8; 16];
+        id.copy_from_slice(&data[pos..pos + 16]);
+        let flags = data[pos + 32];
+        let reason_len =
+            u16::from_le_bytes(data[pos + 49..pos + 51].try_into().unwrap_or([0; 2])) as usize;
+        let actor_len =
+            u16::from_le_bytes(data[pos + 51..pos + 53].try_into().unwrap_or([0; 2])) as usize;
+        pos += 53;
+        if pos + reason_len + actor_len > data.len() {
+            break;
+        }
+        let reason = String::from_utf8_lossy(&data[pos..pos + reason_len]).to_string();
+        pos += reason_len;
+        let actor = String::from_utf8_lossy(&data[pos..pos + actor_len]).to_string();
+        pos += actor_len;
+        events.insert(
+            id,
+            CorrectionEvent {
+                reason: if reason.is_empty() {
+                    None
+                } else {
+                    Some(reason)
+                },
+                actor: if actor.is_empty() { None } else { Some(actor) },
+                legacy_unattributed: flags & 1 != 0,
+            },
+        );
+    }
+    events
+}
+
+/// Fail-closed attribution gate for correction writes.  Reason must
+/// be a real sentence fragment (>= 8 chars); actor must be declared
+/// (the explicit value "unknown" counts as a declaration).
+pub fn validate_correction_attribution(
+    reason: Option<&str>,
+    actor: Option<&str>,
+) -> Result<(), String> {
+    match reason.map(str::trim) {
+        Some(r) if r.chars().count() >= 8 => {}
+        _ => return Err(
+            "correction requires --correction-reason (min 8 chars): why the earlier claim changed"
+                .into(),
+        ),
+    }
+    match actor.map(str::trim) {
+        Some(a) if !a.is_empty() => Ok(()),
+        _ => Err("correction requires a declared actor (or explicit \"unknown\")".into()),
+    }
+}
+
+/// Would this store become a correction (explicit kind/supersedes, or
+/// an inferred same-subject contradiction)?  CLI/MCP check this
+/// before writing anything, so a rejected correction writes nothing.
+pub fn would_be_correction(
+    output_dir: &Path,
+    text: &str,
+    kind: AtomKind,
+    subject: &str,
+    supersedes: Option<[u8; 16]>,
+) -> bool {
+    if kind == AtomKind::Correction || supersedes.is_some() {
+        return true;
+    }
+    let normalized = normalize_subject(subject);
+    if normalized.is_empty() {
+        return false;
+    }
+    let ledger = AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+    ledger
+        .latest_for_subject(&normalized)
+        .map(|old| old.content_hash != crate::epistemic::content_hash(text))
+        .unwrap_or(false)
+}
+
+/// Mark every unattributed correction in the ledger explicitly
+/// `legacy_unattributed` (idempotent).  No reason/actor is invented;
+/// the marker only makes the absence structural and visible.
+/// Returns how many markers were written.
+pub fn mark_legacy_unattributed(output_dir: &Path) -> Result<usize, String> {
+    let ledger = AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+    let mut written = 0;
+    for atom in ledger.atoms() {
+        if atom.legacy_unattributed() && !atom.legacy_marker {
+            append_correction_event(
+                output_dir,
+                &atom.id,
+                &atom.relation_target,
+                None,
+                None,
+                true,
+                atom.created_ms,
+                atom.valid_from_ms,
+            )?;
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
 /// Record an atom and infer a contradiction relation when the same subject
 /// already has a different active statement.
 #[allow(clippy::too_many_arguments)]
@@ -979,6 +1296,75 @@ pub fn record_atom_valid(
     valid_from_ms: Option<u64>,
     valid_until_ms: Option<u64>,
 ) -> Result<MemoryAtom, String> {
+    record_atom_valid_inner(
+        output_dir,
+        project_id,
+        text,
+        kind,
+        subject,
+        source,
+        confidence,
+        supersedes,
+        valid_from_ms,
+        valid_until_ms,
+        None,
+        None,
+        false,
+    )
+}
+
+/// Fail-closed correction write: if this store is a correction
+/// (explicit kind/supersedes or inferred same-subject contradiction),
+/// a declared reason and actor are mandatory and stored in COR1.
+/// A rejected correction writes nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn record_atom_valid_attributed(
+    output_dir: &Path,
+    project_id: &[u8; 16],
+    text: &str,
+    kind: AtomKind,
+    subject: &str,
+    source: &str,
+    confidence: u8,
+    supersedes: Option<[u8; 16]>,
+    valid_from_ms: Option<u64>,
+    valid_until_ms: Option<u64>,
+    correction_reason: Option<&str>,
+    correction_actor: Option<&str>,
+) -> Result<MemoryAtom, String> {
+    record_atom_valid_inner(
+        output_dir,
+        project_id,
+        text,
+        kind,
+        subject,
+        source,
+        confidence,
+        supersedes,
+        valid_from_ms,
+        valid_until_ms,
+        correction_reason,
+        correction_actor,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_atom_valid_inner(
+    output_dir: &Path,
+    project_id: &[u8; 16],
+    text: &str,
+    kind: AtomKind,
+    subject: &str,
+    source: &str,
+    confidence: u8,
+    supersedes: Option<[u8; 16]>,
+    valid_from_ms: Option<u64>,
+    valid_until_ms: Option<u64>,
+    correction_reason: Option<&str>,
+    correction_actor: Option<&str>,
+    strict_attribution: bool,
+) -> Result<MemoryAtom, String> {
     let path = output_dir.join("memory_atoms.bin");
     let mut ledger = AtomLedger::load(&path);
     let normalized_subject = normalize_subject(subject);
@@ -1001,6 +1387,15 @@ pub fn record_atom_valid(
     } else {
         AtomRelation::Contradicts
     };
+    if strict_attribution
+        && (kind == AtomKind::Correction
+            || matches!(
+                relation,
+                AtomRelation::Contradicts | AtomRelation::Supersedes
+            ))
+    {
+        validate_correction_attribution(correction_reason, correction_actor)?;
+    }
     let subject_key = if normalized_subject.is_empty() {
         [0u8; 16]
     } else {
@@ -1031,6 +1426,9 @@ pub fn record_atom_valid(
         text: text.to_string(),
         valid_from_ms,
         valid_until_ms,
+        correction_reason: correction_reason.map(|r| r.trim().to_string()),
+        correction_actor: correction_actor.map(|a| a.trim().to_string()),
+        legacy_marker: false,
     };
     ledger.append(&path, atom.clone())?;
     // D9: a correction with a known start closes the replaced
@@ -1065,6 +1463,38 @@ pub fn record_revocation(
     source: &str,
     reason: &str,
 ) -> Result<MemoryAtom, String> {
+    record_revocation_inner(
+        output_dir, project_id, target_id, source, reason, None, false,
+    )
+}
+
+/// Fail-closed revocation: declared reason (>= 8 chars) and actor
+/// are mandatory and stored in COR1.
+pub fn record_revocation_attributed(
+    output_dir: &Path,
+    project_id: &[u8; 16],
+    target_id: [u8; 16],
+    source: &str,
+    reason: &str,
+    actor: Option<&str>,
+) -> Result<MemoryAtom, String> {
+    record_revocation_inner(
+        output_dir, project_id, target_id, source, reason, actor, true,
+    )
+}
+
+fn record_revocation_inner(
+    output_dir: &Path,
+    project_id: &[u8; 16],
+    target_id: [u8; 16],
+    source: &str,
+    reason: &str,
+    correction_actor: Option<&str>,
+    strict_attribution: bool,
+) -> Result<MemoryAtom, String> {
+    if strict_attribution {
+        validate_correction_attribution(Some(reason), correction_actor)?;
+    }
     let path = output_dir.join("memory_atoms.bin");
     let mut ledger = AtomLedger::load(&path);
     if ledger.get(&target_id).is_none() {
@@ -1085,9 +1515,12 @@ pub fn record_revocation(
         created_ms: next_created_ms(&ledger),
         relation: AtomRelation::Revokes,
         relation_target: target_id,
+        correction_reason: Some(text.clone()),
         text,
         valid_from_ms: None,
         valid_until_ms: None,
+        correction_actor: correction_actor.map(|a| a.trim().to_string()),
+        legacy_marker: correction_actor.is_none(),
     };
     ledger.append(&path, atom.clone())?;
     Ok(atom)
@@ -1158,6 +1591,9 @@ pub fn record_supports(
             text: derived.text.clone(),
             valid_from_ms: None,
             valid_until_ms: None,
+            correction_reason: None,
+            correction_actor: None,
+            legacy_marker: false,
         };
         ledger.append(&path, record)?;
     }
@@ -1996,5 +2432,202 @@ mod tests {
         assert_eq!(ledger.redact_inactive_claims(unrelated), unrelated);
         let unrelated2 = "Emlékeztető: Nyitvatartás 8 óra múlva zár a könyvtár.";
         assert_eq!(ledger.redact_inactive_claims(unrelated2), unrelated2);
+    }
+
+    #[test]
+    fn silent_regression_20_cases_no_unmarked_corrected_error() {
+        // Gatekeeper test (2026-12-25): before the fix, D1/D2 summary
+        // blocks surfaced the corrected old value unmarked in 20/20
+        // isolated cases.  Target: 0/20 unmarked, new value present,
+        // history flagged with reason+actor on every summary surface.
+        let project = crate::types::ProjectId::GLOBAL;
+        let mut unmarked = 0;
+        for i in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let subject = format!("zqx{i:02} probe");
+            let old = format!("A ZQX{i:02} próba értéke régiérték{i}");
+            let new = format!("A ZQX{i:02} próba értéke újérték{i}");
+            record_atom(
+                dir.path(),
+                &project.0,
+                &old,
+                AtomKind::Fact,
+                &subject,
+                "test",
+                80,
+                None,
+            )
+            .unwrap();
+            // Fail-closed: correction without reason/actor writes nothing.
+            assert!(record_atom_valid_attributed(
+                dir.path(),
+                &project.0,
+                &new,
+                AtomKind::Correction,
+                &subject,
+                "test",
+                90,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_err());
+            assert!(record_atom_valid_attributed(
+                dir.path(),
+                &project.0,
+                &new,
+                AtomKind::Correction,
+                &subject,
+                "test",
+                90,
+                None,
+                None,
+                None,
+                Some("measured again, old value was wrong"),
+                None,
+            )
+            .is_err());
+            let corr = record_atom_valid_attributed(
+                dir.path(),
+                &project.0,
+                &new,
+                AtomKind::Correction,
+                &subject,
+                "test",
+                90,
+                None,
+                None,
+                None,
+                Some("measured again, old value was wrong"),
+                Some("mira"),
+            )
+            .unwrap();
+            assert_eq!(corr.correction_actor.as_deref(), Some("mira"));
+            let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+            // Attribution survives reload from COR1.
+            let loaded = ledger.get(&corr.id).unwrap();
+            assert_eq!(loaded.correction_actor.as_deref(), Some("mira"));
+            assert!(!loaded.legacy_unattributed());
+            // D1/D2-style summary surfaces embedding the old value.
+            let summaries = [
+                format!("[long_term #0] {old}"),
+                format!("[long_term] 1 elem. {old}"),
+                old.clone(),
+            ];
+            for summary in &summaries {
+                let note = ledger
+                    .history_note_for_text(summary)
+                    .unwrap_or_else(|| panic!("case {i}: no history flag for {summary}"));
+                assert!(note.contains("[history:"), "{note}");
+                assert!(note.contains("actor: mira"), "{note}");
+                let marked = format!("{summary}\n{note}");
+                if !ledger.silent_regression_violations(&[&marked]).is_empty() {
+                    unmarked += 1;
+                }
+            }
+            // Correction hit itself carries history + attribution.
+            let note = ledger.history_note_for_text(&new).expect("correction note");
+            assert!(note.contains("régiérték"), "{note}");
+            assert!(note.contains("measured again"), "{note}");
+        }
+        assert_eq!(unmarked, 0, "corrected error surfaced unmarked");
+    }
+
+    #[test]
+    fn legacy_corrections_marked_unattributed_never_invented() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        record_atom(
+            dir.path(),
+            &project.0,
+            "A régi állítás szövege itt van.",
+            AtomKind::Fact,
+            "legacy subj",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        // Legacy write path (pre-COR1 style): no attribution.
+        record_atom(
+            dir.path(),
+            &project.0,
+            "A javított állítás szövege itt van.",
+            AtomKind::Correction,
+            "legacy subj",
+            "test",
+            90,
+            None,
+        )
+        .unwrap();
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert_eq!(ledger.legacy_unattributed_count(), 1);
+        let note = ledger
+            .history_note_for_text("[long_term] 1 elem. A régi állítás szövege itt van.")
+            .expect("legacy summary flag");
+        assert!(note.contains("legacy_unattributed"), "{note}");
+        assert!(note.contains("contested"), "{note}");
+        // Explicit marker write is idempotent and invents nothing.
+        assert_eq!(mark_legacy_unattributed(dir.path()).unwrap(), 1);
+        assert_eq!(mark_legacy_unattributed(dir.path()).unwrap(), 0);
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert_eq!(ledger.legacy_unattributed_count(), 1);
+        let corr = ledger
+            .atoms()
+            .iter()
+            .find(|a| a.is_correction_like())
+            .unwrap();
+        assert!(corr.legacy_marker);
+        assert!(corr.correction_reason.is_none());
+        assert!(corr.correction_actor.is_none());
+    }
+
+    #[test]
+    fn revocation_attributed_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::types::ProjectId::GLOBAL;
+        let atom = record_atom(
+            dir.path(),
+            &project.0,
+            "Valami téves állítás hosszú szöveggel.",
+            AtomKind::Fact,
+            "rev subj",
+            "test",
+            80,
+            None,
+        )
+        .unwrap();
+        assert!(record_revocation_attributed(
+            dir.path(),
+            &project.0,
+            atom.id,
+            "test",
+            "revoked",
+            Some("mira")
+        )
+        .is_err());
+        assert!(record_revocation_attributed(
+            dir.path(),
+            &project.0,
+            atom.id,
+            "test",
+            "this was measured wrong",
+            None
+        )
+        .is_err());
+        let rev = record_revocation_attributed(
+            dir.path(),
+            &project.0,
+            atom.id,
+            "test",
+            "this was measured wrong",
+            Some("unknown"),
+        )
+        .unwrap();
+        assert_eq!(rev.correction_actor.as_deref(), Some("unknown"));
+        let ledger = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        assert!(!ledger.get(&rev.id).unwrap().legacy_unattributed());
     }
 }

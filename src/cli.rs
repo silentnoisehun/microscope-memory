@@ -194,6 +194,12 @@ pub enum Cmd {
         /// D9: when the statement stopped being true (unix ms).
         #[arg(long)]
         valid_until_ms: Option<u64>,
+        /// Why the earlier claim changed (min 8 chars).  Mandatory,
+        /// fail-closed, when this store is a correction: kind
+        /// correction, --supersedes, or a same-subject contradiction.
+        /// Stored with --actor in the COR1 sidecar.
+        #[arg(long)]
+        correction_reason: Option<String>,
     },
     /// D9: atoms true at a moment (--believed: atoms held then).
     AsOf {
@@ -273,12 +279,28 @@ pub enum Cmd {
     Revoke {
         /// 32-hex atom id to revoke.
         atom_id: String,
-        /// Why the statement is revoked (kept in the ledger).
-        #[arg(long, default_value = "revoked")]
-        reason: String,
+        /// Why the statement is revoked (min 8 chars, mandatory,
+        /// fail-closed; stored in COR1 with --actor).
+        #[arg(long)]
+        reason: Option<String>,
+        /// Declared actor revoking (or explicit "unknown").
+        #[arg(long)]
+        actor: Option<String>,
         /// Source label recorded in the revocation atom.
         #[arg(long, default_value = "agent")]
         source: String,
+    },
+    /// Silent-regression / correction attribution check.  Reports
+    /// legacy_unattributed corrections (contested until reconfirmed)
+    /// and summary/atom texts embedding a corrected claim unmarked.
+    /// --strict exits non-zero when either is present.
+    CorrectionCheck {
+        #[arg(long)]
+        strict: bool,
+        /// Write explicit legacy_unattributed markers (COR1) for
+        /// unattributed corrections.  Never invents reason/actor.
+        #[arg(long)]
+        mark_legacy: bool,
     },
     /// Show timeline (chronological stores) by window
     Timeline {

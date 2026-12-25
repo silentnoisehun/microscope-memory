@@ -61,6 +61,8 @@ const WRITE_TOOLS: &[&str] = &[
     "memory_fingerprint",
     "memory_code_store",
     "memory_code_graph",
+    "memory_entity_declare",
+    "memory_entity_link",
     "feeling_remember",
     "feeling_correct",
     "feeling_cryo",
@@ -260,6 +262,11 @@ fn handle_tools_call_with_hooks(
         "memory_code_symbol" => tool_code_symbol(config, &args),
         "memory_code_stats" => tool_code_stats(config),
         "memory_code_graph" => tool_code_graph(config, &args),
+        "memory_as_of" => tool_as_of(config, &args),
+        "memory_entity" => tool_entity(config, &args),
+        "memory_entity_declare" => tool_entity_declare(config, &args),
+        "memory_entity_link" => tool_entity_link(config, &args),
+        "memory_dimensions" => tool_dimensions(),
         _ => Err(format!("Unknown tool: {}", tool_name)),
     };
 
@@ -1537,6 +1544,291 @@ fn tool_evidence_gates(config: &Config, _args: &Value) -> Result<String, String>
         "gates": gates,
     })
     .to_string())
+}
+
+// ─── D9 time / D10 entity tools (mirror the CLI surfaces) ───────────────
+//
+// Same rules as `src/dimensions.rs` and the CLI: dates are never
+// invented (unknown validity bound = open), aliases are declared
+// only, a same-name collision resolves to every match and is
+// reported as ambiguous — never guessed.  There is deliberately no
+// merge tool here: identity entities refuse merges in the library,
+// and merging stays an explicit, recorded act, not a casual MCP call.
+
+fn hex16(id: &[u8; 16]) -> String {
+    id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `memory_as_of`: D9 — atoms true at `at_ms`, or with
+/// `believed=true` the atoms the system held then.
+fn tool_as_of(config: &Config, args: &Value) -> Result<String, String> {
+    let at_ms = args
+        .get("at_ms")
+        .and_then(|v| v.as_u64())
+        .ok_or("Missing required parameter: at_ms (unix milliseconds)")?;
+    let believed = args
+        .get("believed")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let output_dir = Path::new(&config.paths.output_dir);
+    let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+    let atoms = if believed {
+        ledger.atoms_believed_at(at_ms)
+    } else {
+        ledger.atoms_valid_at(at_ms)
+    };
+    let mut out = format!(
+        "AS-OF {} atoms at {} ({})\n",
+        atoms.len(),
+        at_ms,
+        if believed {
+            "believed then"
+        } else {
+            "true then"
+        }
+    );
+    for atom in atoms {
+        out.push_str(&format!(
+            "  [{}] {} (valid {:?}..{:?}, learned {}, atom {})\n",
+            atom.kind.as_str(),
+            atom.text,
+            atom.valid_from_ms,
+            atom.valid_until_ms,
+            atom.created_ms,
+            atom.id_hex()
+        ));
+    }
+    Ok(out)
+}
+
+/// `memory_entity`: D10 — entities a name or declared alias points
+/// at, with their relations and linked atoms, grouped per entity so
+/// a same-name collision is never silently merged into one answer.
+fn tool_entity(config: &Config, args: &Value) -> Result<String, String> {
+    let name = args
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Missing required parameter: name")?;
+    let output_dir = Path::new(&config.paths.output_dir);
+    let entities = crate::dimensions::EntityLedger::load(output_dir);
+    let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+    let matches = entities.resolve_name(name);
+    let mut out = format!(
+        "ENTITY '{}' -> {} entit{}\n",
+        name,
+        matches.len(),
+        if matches.len() == 1 { "y" } else { "ies" }
+    );
+    if matches.is_empty() {
+        out.push_str(
+            "  (no entity declared under this name or alias; aliases are declared, never inferred)\n",
+        );
+        return Ok(out);
+    }
+    if matches.len() > 1 {
+        out.push_str(
+            "  ambiguous: several entities share this name/alias; not guessing — atoms are grouped per entity below\n",
+        );
+    }
+    for entity in &matches {
+        out.push_str(&format!(
+            "  {} ({}{}) id={}\n",
+            entity.name,
+            entity.kind,
+            if entity.disambiguator.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", entity.disambiguator)
+            },
+            entity.id_hex()
+        ));
+        let aliases: Vec<&str> = entities
+            .aliases
+            .iter()
+            .filter(|(owner, _)| entities.resolve_id(*owner) == entity.id)
+            .map(|(_, alias)| alias.as_str())
+            .collect();
+        if !aliases.is_empty() {
+            out.push_str(&format!("    aliases: {}\n", aliases.join(", ")));
+        }
+        for edge in entities.neighbours(entity.id) {
+            let other_id = if entities.resolve_id(edge.from_id) == entity.id {
+                entities.resolve_id(edge.to_id)
+            } else {
+                entities.resolve_id(edge.from_id)
+            };
+            let other = entities
+                .get(&other_id)
+                .map(|e| e.name.clone())
+                .unwrap_or_else(|| hex16(&other_id));
+            out.push_str(&format!(
+                "    relation {} <-> {} (provenance atom {})\n",
+                edge.kind,
+                other,
+                hex16(&edge.provenance_atom_id)
+            ));
+        }
+        for atom_id in entities.atoms_for_entity(entity.id) {
+            match ledger.get(&atom_id) {
+                Some(atom) => out.push_str(&format!(
+                    "    [{}] {} (atom {})\n",
+                    atom.kind.as_str(),
+                    atom.text,
+                    atom.id_hex()
+                )),
+                None => out.push_str(&format!(
+                    "    (atom {} linked but not in the atom ledger)\n",
+                    hex16(&atom_id)
+                )),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `memory_entity_declare`: D10 — declare an entity (idempotent for
+/// the same name/kind/disambiguator), optionally with a declared
+/// alias.  An alias that already points at a different entity is
+/// refused by the library; the declared entity stays, and the error
+/// says so.
+fn tool_entity_declare(config: &Config, args: &Value) -> Result<String, String> {
+    let name = args
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Missing required parameter: name")?;
+    let kind = args
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("person");
+    let disambiguator = args
+        .get("disambiguator")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let source = args
+        .get("source")
+        .and_then(|v| v.as_str())
+        .unwrap_or("agent");
+    let output_dir = Path::new(&config.paths.output_dir);
+    let entity = crate::dimensions::declare_entity(
+        output_dir,
+        &config.project_id.0,
+        name,
+        kind,
+        disambiguator,
+        source,
+    )?;
+    let mut out = format!(
+        "ENTITY {} ({}{}) id={}",
+        entity.name,
+        entity.kind,
+        if entity.disambiguator.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", entity.disambiguator)
+        },
+        entity.id_hex()
+    );
+    if entity.is_identity() {
+        out.push_str(" (identity: protected from merges)");
+    }
+    if let Some(alias) = args.get("alias").and_then(|v| v.as_str()) {
+        crate::dimensions::add_alias(output_dir, entity.id, alias, source).map_err(|e| {
+            format!(
+                "entity declared id={} but alias refused: {}",
+                entity.id_hex(),
+                e
+            )
+        })?;
+        out.push_str(&format!("\nalias '{}' declared", alias.trim()));
+    }
+    Ok(out)
+}
+
+/// `memory_entity_link`: D10 — link an atom to the entity it is
+/// about.  The entity name/alias must resolve to exactly one
+/// entity: zero or several matches is an error, never a guess.
+fn tool_entity_link(config: &Config, args: &Value) -> Result<String, String> {
+    let atom_id_str = args
+        .get("atom_id")
+        .and_then(|v| v.as_str())
+        .ok_or("Missing required parameter: atom_id")?;
+    let entity_name = args
+        .get("entity_name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Missing required parameter: entity_name")?;
+    let role = args
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("subject");
+    let source = args
+        .get("source")
+        .and_then(|v| v.as_str())
+        .unwrap_or("agent");
+    let atom_id = parse_atom_id_hex(atom_id_str)
+        .ok_or_else(|| format!("atom_id must be 32 hex chars, got '{atom_id_str}'"))?;
+    let output_dir = Path::new(&config.paths.output_dir);
+    let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+    if ledger.get(&atom_id).is_none() {
+        return Err(format!(
+            "atom {} not found in the atom ledger; nothing linked",
+            hex16(&atom_id)
+        ));
+    }
+    let entities = crate::dimensions::EntityLedger::load(output_dir);
+    let matches = entities.resolve_name(entity_name);
+    let entity = match matches.as_slice() {
+        [only] => *only,
+        [] => {
+            return Err(format!(
+                "entity '{}' resolves to 0 entities; declare it first (memory_entity_declare)",
+                entity_name
+            ))
+        }
+        many => {
+            let candidates: Vec<String> = many
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{} ({}{}) id={}",
+                        e.name,
+                        e.kind,
+                        if e.disambiguator.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", {}", e.disambiguator)
+                        },
+                        e.id_hex()
+                    )
+                })
+                .collect();
+            return Err(format!(
+                "entity '{}' is ambiguous: resolves to {} entities ({}); not guessing — link via a name/alias that resolves to one",
+                entity_name,
+                many.len(),
+                candidates.join("; ")
+            ));
+        }
+    };
+    crate::dimensions::link_atom(output_dir, atom_id, entity.id, role, source)?;
+    Ok(format!(
+        "ENTITY atom {} linked to {} ({}) id={}",
+        hex16(&atom_id),
+        entity.name,
+        role.trim(),
+        entity.id_hex()
+    ))
+}
+
+/// `memory_dimensions`: the eleven dimensions D0–D10.
+fn tool_dimensions() -> Result<String, String> {
+    let mut out = String::new();
+    for (name, meaning) in crate::dimensions::DIMENSIONS {
+        out.push_str(&format!("  {name}  {meaning}\n"));
+    }
+    Ok(out)
 }
 
 fn tool_find(config: &Config, args: &Value) -> Result<String, String> {
@@ -4402,6 +4694,234 @@ mod tests {
         assert!(stored.contains("error-solution"), "{}", stored);
         let stats = tool_code_stats(&config).unwrap();
         assert!(stats.contains("error-solutions: 1"), "{}", stats);
+    }
+
+    // ── Tests: D9/D10 tools (as-of / entity / dimensions) ─────────────
+
+    #[test]
+    fn test_dimensions_tools_listed_and_writes_hidden_read_only() {
+        let (mut config, _dir) = code_test_config();
+        let response = crate::mcp_schema::handle_tools_list(&serde_json::json!("test"), &config);
+        let tools = response["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        for name in [
+            "memory_as_of",
+            "memory_entity",
+            "memory_entity_declare",
+            "memory_entity_link",
+            "memory_dimensions",
+        ] {
+            assert!(names.contains(&name), "tools/list must include {}", name);
+        }
+
+        config.hooks.read_only = true;
+        let response = crate::mcp_schema::handle_tools_list(&serde_json::json!("test"), &config);
+        let tools = response["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(!names.contains(&"memory_entity_declare"));
+        assert!(!names.contains(&"memory_entity_link"));
+        assert!(names.contains(&"memory_as_of"));
+        assert!(names.contains(&"memory_entity"));
+        assert!(names.contains(&"memory_dimensions"));
+        assert!(is_write_tool("memory_entity_declare"));
+        assert!(is_write_tool("memory_entity_link"));
+        assert!(!is_write_tool("memory_as_of"));
+    }
+
+    #[test]
+    fn test_dimensions_declare_alias_link_recall_and_as_of_roundtrip() {
+        let (config, dir) = code_test_config();
+        let output = dir.path();
+        let t0 = 1_700_000_000_000u64;
+        let day = 86_400_000u64;
+        crate::memory_atom::record_atom_valid(
+            output,
+            &config.project_id.0,
+            "Győrben laktunk.",
+            crate::memory_atom::AtomKind::Fact,
+            "lakóhely",
+            "test",
+            90,
+            None,
+            Some(t0),
+            None,
+        )
+        .unwrap();
+        let new_atom = crate::memory_atom::record_atom_valid(
+            output,
+            &config.project_id.0,
+            "Rémen lakunk.",
+            crate::memory_atom::AtomKind::Fact,
+            "lakóhely",
+            "test",
+            90,
+            None,
+            Some(t0 + 100 * day),
+            None,
+        )
+        .unwrap();
+
+        // Declare with alias, link via the alias, recall by the alias.
+        let declared = tool_entity_declare(
+            &config,
+            &serde_json::json!({
+                "name": "Máté Róbert", "kind": "person", "alias": "Máté", "source": "test"
+            }),
+        )
+        .unwrap();
+        assert!(declared.contains("Máté Róbert"), "{declared}");
+        assert!(declared.contains("alias 'Máté' declared"), "{declared}");
+        // Idempotent re-declare of the same triple.
+        let again = tool_entity_declare(
+            &config,
+            &serde_json::json!({ "name": "Máté Róbert", "kind": "person" }),
+        )
+        .unwrap();
+        assert_eq!(
+            declared.lines().next().unwrap(),
+            again.lines().next().unwrap()
+        );
+
+        let linked = tool_entity_link(
+            &config,
+            &serde_json::json!({
+                "atom_id": new_atom.id_hex(), "entity_name": "Máté", "source": "test"
+            }),
+        )
+        .unwrap();
+        assert!(linked.contains("linked to Máté Róbert"), "{linked}");
+
+        let recalled = tool_entity(&config, &serde_json::json!({ "name": "Máté" })).unwrap();
+        assert!(recalled.contains("-> 1 entity"), "{recalled}");
+        assert!(recalled.contains("aliases: Máté"), "{recalled}");
+        assert!(recalled.contains("Rémen lakunk."), "{recalled}");
+        assert!(!recalled.contains("Győrben laktunk."), "{recalled}");
+
+        // D9: true-then follows the validity window...
+        let past = tool_as_of(&config, &serde_json::json!({ "at_ms": t0 + 50 * day })).unwrap();
+        assert!(past.contains("(true then)"), "{past}");
+        assert!(past.contains("Győrben laktunk."), "{past}");
+        assert!(!past.contains("Rémen lakunk."), "{past}");
+        let later = tool_as_of(&config, &serde_json::json!({ "at_ms": t0 + 150 * day })).unwrap();
+        assert!(later.contains("Rémen lakunk."), "{later}");
+        assert!(!later.contains("Győrben laktunk."), "{later}");
+        // ...believed-then does not: both were learned only now.
+        let believed = tool_as_of(
+            &config,
+            &serde_json::json!({ "at_ms": t0 + 50 * day, "believed": true }),
+        )
+        .unwrap();
+        assert!(believed.contains("AS-OF 0 atoms"), "{believed}");
+        assert!(believed.contains("(believed then)"), "{believed}");
+
+        let dims = tool_dimensions().unwrap();
+        assert_eq!(dims.lines().count(), 11, "{dims}");
+        assert!(dims.contains("D9"), "{dims}");
+        assert!(dims.contains("D10"), "{dims}");
+    }
+
+    #[test]
+    fn test_dimensions_ambiguity_and_errors_never_guess() {
+        let (config, dir) = code_test_config();
+        let output = dir.path();
+        let atom = crate::memory_atom::record_atom(
+            output,
+            &config.project_id.0,
+            "Kiss Anna tortát hozott.",
+            crate::memory_atom::AtomKind::Fact,
+            "torta",
+            "test",
+            90,
+            None,
+        )
+        .unwrap();
+        for disambiguator in ["szomszéd", "kolléga"] {
+            tool_entity_declare(
+                &config,
+                &serde_json::json!({
+                    "name": "Kiss Anna", "kind": "person",
+                    "disambiguator": disambiguator, "source": "test"
+                }),
+            )
+            .unwrap();
+        }
+
+        // Recall reports both, grouped, marked ambiguous.
+        let recalled = tool_entity(&config, &serde_json::json!({ "name": "Kiss Anna" })).unwrap();
+        assert!(recalled.contains("-> 2 entities"), "{recalled}");
+        assert!(recalled.contains("ambiguous"), "{recalled}");
+        assert!(recalled.contains("szomszéd"), "{recalled}");
+        assert!(recalled.contains("kolléga"), "{recalled}");
+
+        // Linking by the ambiguous name is refused, nothing linked.
+        let err = tool_entity_link(
+            &config,
+            &serde_json::json!({
+                "atom_id": atom.id_hex(), "entity_name": "Kiss Anna"
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("ambiguous"), "{err}");
+        assert!(err.contains("szomszéd"), "{err}");
+        let ledger = crate::dimensions::EntityLedger::load(output);
+        assert!(ledger.mentions.is_empty(), "ambiguous link must not write");
+
+        // Unknown entity, bad atom id, unknown atom: honest errors.
+        let err = tool_entity_link(
+            &config,
+            &serde_json::json!({
+                "atom_id": atom.id_hex(), "entity_name": "Senki"
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("resolves to 0 entities"), "{err}");
+        let err = tool_entity_link(
+            &config,
+            &serde_json::json!({ "atom_id": "xyz", "entity_name": "Kiss Anna" }),
+        )
+        .unwrap_err();
+        assert!(err.contains("32 hex"), "{err}");
+        let err = tool_entity_link(
+            &config,
+            &serde_json::json!({
+                "atom_id": "00000000000000000000000000000001",
+                "entity_name": "Kiss Anna"
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("not found in the atom ledger"), "{err}");
+
+        // Alias cannot be silently repointed at another entity.
+        tool_entity_declare(
+            &config,
+            &serde_json::json!({
+                "name": "Auróra", "kind": "person", "alias": "nővér", "source": "test"
+            }),
+        )
+        .unwrap();
+        let err = tool_entity_declare(
+            &config,
+            &serde_json::json!({
+                "name": "Nova", "kind": "person", "alias": "nővér", "source": "test"
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("alias refused"), "{err}");
+
+        // Identity entities are named as merge-protected; missing
+        // required parameters are errors, not defaults.
+        let identity = tool_entity_declare(
+            &config,
+            &serde_json::json!({ "name": "Mira", "kind": "identity" }),
+        )
+        .unwrap();
+        assert!(identity.contains("protected from merges"), "{identity}");
+        assert!(tool_as_of(&config, &serde_json::json!({})).is_err());
+        assert!(tool_entity(&config, &serde_json::json!({})).is_err());
+        assert!(tool_entity_declare(&config, &serde_json::json!({})).is_err());
+        // Unknown name is an honest empty answer, not an error.
+        let empty = tool_entity(&config, &serde_json::json!({ "name": "Senki" })).unwrap();
+        assert!(empty.contains("-> 0 entities"), "{empty}");
     }
 
     #[test]

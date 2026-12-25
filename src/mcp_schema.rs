@@ -599,6 +599,63 @@ pub(crate) fn handle_tools_list(id: &Value, config: &Config) -> Value {
                     "inputSchema": { "type": "object", "properties": {}, "required": [] }
                 },
                 {
+                    "name": "memory_as_of",
+                    "description": "D9 time: atoms true at at_ms (validity window contains it; unknown bound = open, dates are never invented). With believed=true: atoms the system held then (learned by then, not yet superseded/revoked by then) — a fact learned later about the past was true then but not believed then.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "at_ms": { "type": "integer", "description": "Unix milliseconds to ask about", "minimum": 0 },
+                            "believed": { "type": "boolean", "description": "What the system believed then, not what was true then", "default": false }
+                        },
+                        "required": ["at_ms"]
+                    }
+                },
+                {
+                    "name": "memory_entity",
+                    "description": "D10 entity: entities a name or declared alias points at, with aliases, relations and linked atoms grouped per entity. Same-name collisions return every match and are reported ambiguous — never guessed. Aliases are declared only, never inferred.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "description": "Entity name or declared alias" }
+                        },
+                        "required": ["name"]
+                    }
+                },
+                {
+                    "name": "memory_entity_declare",
+                    "description": "D10: declare an entity (idempotent for the same name/kind/disambiguator), optionally with a declared alias. An alias already pointing at a different entity is refused. kind=identity entities are protected from merges. Write tool: hidden in read-only mode.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "description": "Entity name" },
+                            "kind": { "type": "string", "description": "Entity kind, e.g. person, org, project, place, identity", "default": "person" },
+                            "disambiguator": { "type": "string", "description": "Separates same-name entities, e.g. neighbour vs colleague", "default": "" },
+                            "alias": { "type": "string", "description": "Declared alias for this entity" },
+                            "source": { "type": "string", "description": "Source label recorded with the declaration", "default": "agent" }
+                        },
+                        "required": ["name"]
+                    }
+                },
+                {
+                    "name": "memory_entity_link",
+                    "description": "D10: link an atom (32-hex id) to the named entity it is about. The name/alias must resolve to exactly one entity — zero or several matches is an error, never a guess. Write tool: hidden in read-only mode.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "atom_id": { "type": "string", "description": "32-hex memory atom id" },
+                            "entity_name": { "type": "string", "description": "Entity name or declared alias" },
+                            "role": { "type": "string", "description": "Mention role, e.g. subject", "default": "subject" },
+                            "source": { "type": "string", "description": "Source label recorded with the link", "default": "agent" }
+                        },
+                        "required": ["atom_id", "entity_name"]
+                    }
+                },
+                {
+                    "name": "memory_dimensions",
+                    "description": "The eleven dimensions D0-D10: D0-D8 zoom (decomposition depth), D9 time (when a statement was true vs when we learned it), D10 entity (who or what a statement is about).",
+                    "inputSchema": { "type": "object", "properties": {}, "required": [] }
+                },
+                {
                     "name": "memory_code_store",
                     "description": "Store a code entry in the code memory layer (function, type, import, error-solution, config, dependency, convention, structure, note). Write tool: hidden in read-only mode.",
                     "inputSchema": {

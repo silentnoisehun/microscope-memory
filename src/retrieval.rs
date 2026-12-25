@@ -1241,13 +1241,26 @@ pub fn rank_candidates(
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(3);
-    let lexical = reader
+    let mut lexical = reader
         .text_index
         .as_ref()
         .and_then(|index| {
             index.candidates_lexical_min_matches(relevance_query.tokens(), min_matches)
         })
         .unwrap_or_default();
+    // BM25 channel admission (2026-12-25): exact-word postings join the
+    // candidate set, so a block carrying one rare exact code/name is
+    // admitted even when it matches fewer than `min_matches` terms.
+    // `MICROSCOPE_BM25_W=0` switches the whole channel off, admission
+    // included, restoring the previous candidate set exactly.
+    let bm25_w = sweep_f32("MICROSCOPE_BM25_W", 0.8).clamp(0.0, 4.0);
+    if bm25_w > 0.0 {
+        if let Some(index) = reader.text_index.as_ref() {
+            lexical.extend(index.candidates_exact(relevance_query.tokens()));
+            lexical.sort_unstable();
+            lexical.dedup();
+        }
+    }
     let candidates = crate::relevance::merge_candidates(
         lexical,
         semantic.main.keys().copied(),
@@ -1492,7 +1505,57 @@ pub fn rank_candidates(
         }
     }
 
-    if config.search.semantic_rank_gain > 0.0 && !semantic.is_empty() && deduped.len() > 1 {
+    // BM25 ranks over the deduped pool (2026-12-25): third RRF channel
+    // beside hybrid and semantic. df comes from the inverted index,
+    // avgdl from the pool itself (the index stores no document lengths;
+    // pool mean is the honest local estimate and keeps the channel
+    // self-contained). Only hits with score > 0 take a rank.
+    let bm25_rank_by_pos: Vec<Option<usize>> = if bm25_w > 0.0 && deduped.len() > 1 {
+        let df: Vec<usize> = relevance_query
+            .tokens()
+            .iter()
+            .map(|t| {
+                reader
+                    .text_index
+                    .as_ref()
+                    .map(|index| index.token_df(t))
+                    .unwrap_or(0)
+            })
+            .collect();
+        let n_docs = reader.block_count + appended.len();
+        let avgdl = deduped
+            .iter()
+            .map(|hit| crate::relevance::token_count(&hit.text))
+            .sum::<usize>() as f32
+            / deduped.len() as f32;
+        let mut scored: Vec<(usize, f32)> = deduped
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, hit)| {
+                let score = crate::relevance::bm25_score(
+                    relevance_query.tokens(),
+                    &hit.text,
+                    &df,
+                    n_docs,
+                    avgdl,
+                );
+                (score > 0.0).then_some((pos, score))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut ranks = vec![None; deduped.len()];
+        for (rank, &(pos, _)) in scored.iter().enumerate() {
+            ranks[pos] = Some(rank);
+        }
+        ranks
+    } else {
+        vec![None; deduped.len()]
+    };
+    let bm25_active = bm25_rank_by_pos.iter().any(|rank| rank.is_some());
+
+    if deduped.len() > 1
+        && ((config.search.semantic_rank_gain > 0.0 && !semantic.is_empty()) || bm25_active)
+    {
         // RRF smoothing constant. Default 5 since 2026-12-11 (was 20 in
         // v2.0.0). Diagnosis of the 0.91-0.94 distance clustering: the
         // displayed distance is 1 - RRF score, whose maximum at K=20 is
@@ -1568,6 +1631,9 @@ pub fn rank_candidates(
                     1.0
                 };
                 score += sem_rrf + cos_w * sem_norm;
+            }
+            if let Some(br) = bm25_rank_by_pos[hyb_rank] {
+                score += bm25_w / (rrf_k + br as f32 + 1.0);
             }
             hit.distance = (1.0 - score).max(1e-4);
         }

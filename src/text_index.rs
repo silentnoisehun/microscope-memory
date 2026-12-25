@@ -366,6 +366,32 @@ impl TextIndex {
         Some(kept)
     }
 
+    /// Blocks containing at least one query token as an exact word.
+    ///
+    /// The BM25 channel's admission path (2026-12-25): the lexical
+    /// prefilter requires `min_matches` distinct terms, which a query
+    /// carrying one rare exact code or name (`0747KP`, `S106`) can never
+    /// satisfy, so the very block BM25 exists to find was never admitted.
+    /// Exact-word postings are selective by construction — a common word
+    /// returns many blocks, but those blocks are already lexical
+    /// candidates; a rare word returns the few blocks that carry it.
+    pub fn candidates_exact(&self, tokens: &[String]) -> Vec<u32> {
+        let mut union: Vec<u32> = Vec::new();
+        for t in tokens {
+            if t.chars().count() < 3 {
+                continue;
+            }
+            if let Some(i) = self.find_word(t) {
+                if let Some(e) = self.entry(i) {
+                    union.extend_from_slice(self.postings(&e));
+                }
+            }
+        }
+        union.sort_unstable();
+        union.dedup();
+        union
+    }
+
     /// Document frequency of `token`.
     ///
     /// The exact corpus word is preferred because it is the precise document

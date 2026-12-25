@@ -349,6 +349,69 @@ fn token_similarity(query: &str, text: &str) -> f32 {
     }
 }
 
+/// Okapi BM25 score of `text` for the query tokens (2026-12-25).
+///
+/// The lexical coverage score above answers "how much of the query is
+/// present", normalised to [0, 1]; it cannot tell a rare exact code
+/// (`0747KP`, a name, a number) from a common word, and it saturates.
+/// BM25 is the missing channel every serious memory system runs beside
+/// the vector channel: term frequency with saturation (k1 = 1.2),
+/// document-length normalisation (b = 0.75), and IDF from the inverted
+/// index, so a rare exact token outweighs many common ones. Exact token
+/// match only — prefix similarity stays the coverage channel's job, so
+/// the two lexical signals measure different things and can be fused by
+/// rank (RRF) in `retrieval`.
+///
+/// `df` is the document frequency per query token (same order); a token
+/// with df = 0 carries no evidence and contributes 0, matching
+/// `TextIndex::idf_weights`. `n_docs` is the corpus size, `avgdl` the
+/// mean document length in tokens. Returns 0.0 when nothing matches.
+pub fn bm25_score(tokens: &[String], text: &str, df: &[usize], n_docs: usize, avgdl: f32) -> f32 {
+    const K1: f32 = 1.2;
+    const B: f32 = 0.75;
+    if tokens.is_empty() || df.len() != tokens.len() || n_docs == 0 {
+        return 0.0;
+    }
+    let lowercase = text.to_lowercase();
+    let words: Vec<&str> = lowercase
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    if words.is_empty() {
+        return 0.0;
+    }
+    let dl = words.len() as f32;
+    let avgdl = if avgdl.is_finite() && avgdl > 0.0 {
+        avgdl
+    } else {
+        dl
+    };
+    let n = n_docs as f32;
+    let mut score = 0.0f32;
+    for (token, &doc_freq) in tokens.iter().zip(df.iter()) {
+        if doc_freq == 0 {
+            continue;
+        }
+        let tf = words.iter().filter(|w| **w == token.as_str()).count() as f32;
+        if tf == 0.0 {
+            continue;
+        }
+        let df = doc_freq.min(n_docs).max(1) as f32;
+        let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
+        let tf_norm = tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * dl / avgdl));
+        score += idf * tf_norm;
+    }
+    score
+}
+
+/// Token count of a text under the same split `bm25_score` uses, for
+/// computing `avgdl` over a candidate set.
+pub fn token_count(text: &str) -> usize {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,5 +850,104 @@ mod candidate_tests {
     #[test]
     fn empty_sources_yield_no_candidates() {
         assert!(merge_candidates(Vec::<u32>::new(), Vec::<usize>::new(), 16).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod bm25_tests {
+    use super::{bm25_score, RelevanceQuery};
+
+    fn tokens(q: &str) -> Vec<String> {
+        RelevanceQuery::new(q).tokens().to_vec()
+    }
+
+    #[test]
+    fn rare_exact_code_outweighs_common_words() {
+        // Frozen synthetic lexical set (2026-12-25): the answer block
+        // carries one rare exact code; distractors carry the common query
+        // words. Coverage alone ranks distractors first or tied; BM25
+        // must put the code block first.
+        let q = tokens("laptop cover 0747kp ordered");
+        // df: laptop/cover/ordered common, 0747kp in exactly one doc.
+        let df = vec![400usize, 380, 1, 300];
+        let n = 1000usize;
+        let answer = "Dell LCD back cover part 0747KP received from Allegro";
+        let distractor = "laptop cover ordered laptop cover ordered for the laptop";
+        let a = bm25_score(&q, answer, &df, n, 12.0);
+        let d = bm25_score(&q, distractor, &df, n, 12.0);
+        assert!(a > d, "BM25 answer {a} must beat distractor {d}");
+        assert!(a > 0.0 && d > 0.0);
+    }
+
+    #[test]
+    fn absent_token_and_no_match_score_zero() {
+        let q = tokens("zebra quokka");
+        assert_eq!(bm25_score(&q, "zebra crossing", &[0, 0], 100, 10.0), 0.0);
+        assert_eq!(
+            bm25_score(&q, "nothing relevant here", &[5, 5], 100, 10.0),
+            0.0
+        );
+        assert_eq!(bm25_score(&[], "zebra", &[], 100, 10.0), 0.0);
+    }
+
+    #[test]
+    fn length_normalisation_prefers_the_dense_fact() {
+        // Same single match: the short fact beats the long reflection
+        // that mentions the term once in passing (BM25 b term).
+        let q = tokens("residence rem");
+        let df = vec![50usize, 2];
+        let short = "residence: Rem village";
+        let long = format!("residence thoughts {} rem", "filler ".repeat(200));
+        let s = bm25_score(&q, short, &df, 1000, 40.0);
+        let l = bm25_score(&q, &long, &df, 1000, 40.0);
+        assert!(s > l, "dense fact {s} must beat long mention {l}");
+    }
+
+    #[test]
+    fn frozen_lexical_measurement_bm25_top1() {
+        // 20 frozen queries, each with one answer carrying a rare exact
+        // token and 9 distractors carrying only common words. BM25-alone
+        // top-1 must be 20/20; coverage-alone is measured for disclosure
+        // and printed, not asserted (it is the known-weak baseline).
+        let mut bm25_top1 = 0usize;
+        let mut coverage_top1 = 0usize;
+        for i in 0..20usize {
+            let code = format!("code{i:04}x");
+            let query = format!("memory recall {code} question");
+            let q = RelevanceQuery::new(&query);
+            let toks = q.tokens().to_vec();
+            let df: Vec<usize> = toks
+                .iter()
+                .map(|t| if *t == code { 1 } else { 500 })
+                .collect();
+            let answer = format!("the stored fact carries {code} exactly");
+            let mut docs: Vec<String> = (0..9)
+                .map(|j| {
+                    format!("memory recall question memory recall question variant {j} memory")
+                })
+                .collect();
+            docs.push(answer);
+            let bm25_best = docs
+                .iter()
+                .enumerate()
+                .max_by(|a, b| {
+                    bm25_score(&toks, a.1, &df, 1000, 12.0)
+                        .total_cmp(&bm25_score(&toks, b.1, &df, 1000, 12.0))
+                })
+                .map(|(pos, _)| pos);
+            if bm25_best == Some(9) {
+                bm25_top1 += 1;
+            }
+            let cov_best = docs
+                .iter()
+                .enumerate()
+                .max_by(|a, b| q.lexical_score(a.1).total_cmp(&q.lexical_score(b.1)))
+                .map(|(pos, _)| pos);
+            if cov_best == Some(9) {
+                coverage_top1 += 1;
+            }
+        }
+        eprintln!("frozen lexical: BM25 top1 {bm25_top1}/20, coverage top1 {coverage_top1}/20");
+        assert_eq!(bm25_top1, 20, "BM25 must find every rare-code answer");
     }
 }

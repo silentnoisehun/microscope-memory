@@ -83,8 +83,19 @@ entities relate. A thin layer (`src/dimensions.rs`), deliberately:
   `dimensions::{declare_entity, add_alias, link_atom, add_relation,
   merge_entities, EntityLedger}`, `retrieval::apply_validity`.
 - CLI: `store --valid-from-ms/--valid-until-ms`, `as-of <ms>
-  [--believed]`, `entity <name>`, `dimensions`.
-- MCP wiring is **not** done yet — a named next step, not a claim.
+  [--believed]`, `entity <name>`, `dimensions`,
+  `entity-declare`, `entity-link`.
+- MCP (stdio): `memory_as_of` (`at_ms`, `believed`),
+  `memory_entity` (`name`), `memory_entity_declare` (`name`,
+  `kind`, `disambiguator`, `alias`, `source`),
+  `memory_entity_link` (`atom_id`, `entity_name`, `role`,
+  `source`), `memory_dimensions`. Declare/link are write tools
+  (hidden and rejected in read-only mode); a same-name collision
+  is reported ambiguous and linking by it is refused — never
+  guessed. There is deliberately no MCP merge tool: identity
+  entities refuse merges, and merging stays an explicit recorded
+  act. The HTTP MCP surface (`mcp_http.rs`, core tools only) does
+  not expose these yet.
 
 ## Measured (frozen synthetic sets, 2026-12-25)
 

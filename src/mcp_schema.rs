@@ -651,8 +651,37 @@ pub(crate) fn handle_tools_list(id: &Value, config: &Config) -> Value {
                     }
                 },
                 {
+                    "name": "memory_self_link",
+                    "description": "D11 self: declare whose memory an atom is and how that self stands to it (experienced|told|dreamed|feared|hoped|promised). The self must be a declared identity entity (merge-protected); importance is required, declared 0..=10, never inferred; optional declared feeling label links the feeling plane. Dreamed stance never promotes an atom to fact. Write tool: hidden in read-only mode.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "atom_id": { "type": "string", "description": "32-hex memory atom id" },
+                            "self_name": { "type": "string", "description": "Identity entity name or declared alias" },
+                            "stance": { "type": "string", "description": "experienced|told|dreamed|feared|hoped|promised" },
+                            "importance": { "type": "integer", "description": "Declared self-relevance 0..=10", "minimum": 0, "maximum": 10 },
+                            "feeling": { "type": "string", "description": "Declared feeling-plane label" },
+                            "source": { "type": "string", "description": "Source label recorded with the link", "default": "agent" }
+                        },
+                        "required": ["atom_id", "self_name", "stance", "importance"]
+                    }
+                },
+                {
+                    "name": "memory_self_recall",
+                    "description": "D11 self: a self's memories, optionally one stance only (experienced recall never returns told/dreamed), or meaning recall with min_importance (declared importance floor, most important first).",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "description": "Identity entity name or declared alias" },
+                            "stance": { "type": "string", "description": "experienced|told|dreamed|feared|hoped|promised" },
+                            "min_importance": { "type": "integer", "description": "Meaning recall floor 0..=10", "minimum": 0, "maximum": 10 }
+                        },
+                        "required": ["name"]
+                    }
+                },
+                {
                     "name": "memory_dimensions",
-                    "description": "The eleven dimensions D0-D10: D0-D8 zoom (decomposition depth), D9 time (when a statement was true vs when we learned it), D10 entity (who or what a statement is about).",
+                    "description": "The twelve dimensions D0-D11: D0-D8 zoom, D9 time, D10 entity, D11 self (whose memory it is). Last dimension consciousness: place held, presence not claimed.",
                     "inputSchema": { "type": "object", "properties": {}, "required": [] }
                 },
                 {

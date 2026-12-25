@@ -6591,6 +6591,8 @@ async fn async_main() {
             for (name, meaning) in microscope_memory::dimensions::DIMENSIONS {
                 println!("  {name}  {meaning}");
             }
+            let (name, meaning) = microscope_memory::dimensions::LAST_DIMENSION;
+            println!("  {name}  {meaning}");
         }
         Cmd::AsOf { at_ms, believed } => {
             let ledger = microscope_memory::memory_atom::AtomLedger::load(
@@ -6731,6 +6733,131 @@ async fn async_main() {
                 "ENTITY".cyan().bold(),
                 matches[0].name
             );
+        }
+        Cmd::SelfLink {
+            atom_id,
+            self_name,
+            stance,
+            importance,
+            feeling,
+            source,
+        } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let entities = microscope_memory::dimensions::EntityLedger::load(output_dir);
+            let matches = entities.resolve_name(&self_name);
+            if matches.len() != 1 {
+                eprintln!(
+                    "  {} self '{}' resolves to {} entities; declare/disambiguate first",
+                    "ERR".red(),
+                    self_name,
+                    matches.len()
+                );
+                std::process::exit(1);
+            }
+            let Some(atom) = parse_atom_id_hex(&atom_id) else {
+                eprintln!("  {} atom id must be 32 hex chars", "ERR".red());
+                std::process::exit(1);
+            };
+            let Some(stance) = microscope_memory::dimensions::Stance::parse(&stance) else {
+                eprintln!(
+                    "  {} stance must be experienced|told|dreamed|feared|hoped|promised",
+                    "ERR".red()
+                );
+                std::process::exit(1);
+            };
+            match microscope_memory::dimensions::link_self(
+                output_dir,
+                atom,
+                matches[0].id,
+                stance,
+                importance,
+                feeling.as_deref(),
+                &source,
+            ) {
+                Ok(link) => println!(
+                    "  {} {} {} imp={}{}",
+                    "SELF".cyan().bold(),
+                    matches[0].name,
+                    link.stance.as_str(),
+                    link.importance,
+                    link.feeling
+                        .as_ref()
+                        .map(|f| format!(" feeling={f}"))
+                        .unwrap_or_default()
+                ),
+                Err(e) => {
+                    eprintln!("  {} self: {}", "ERR".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::SelfRecall {
+            name,
+            stance,
+            min_importance,
+        } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let entities = microscope_memory::dimensions::EntityLedger::load(output_dir);
+            let matches = entities.resolve_name(&name);
+            if matches.len() != 1 {
+                eprintln!(
+                    "  {} self '{}' resolves to {} entities; declare/disambiguate first",
+                    "ERR".red(),
+                    name,
+                    matches.len()
+                );
+                std::process::exit(1);
+            }
+            let stance = match stance.as_deref() {
+                Some(v) => match microscope_memory::dimensions::Stance::parse(v) {
+                    Some(s) => Some(s),
+                    None => {
+                        eprintln!(
+                            "  {} stance must be experienced|told|dreamed|feared|hoped|promised",
+                            "ERR".red()
+                        );
+                        std::process::exit(1);
+                    }
+                },
+                None => None,
+            };
+            let ledger = microscope_memory::memory_atom::AtomLedger::load(
+                output_dir.join("memory_atoms.bin").as_path(),
+            );
+            let self_ledger = microscope_memory::dimensions::SelfLedger::load(output_dir);
+            let links = match min_importance {
+                Some(floor) => self_ledger
+                    .meaning_recall(&entities, matches[0].id, floor)
+                    .into_iter()
+                    .filter(|l| stance.map(|s| l.stance == s).unwrap_or(true))
+                    .collect::<Vec<_>>(),
+                None => self_ledger.atoms_for_self(&entities, matches[0].id, stance),
+            };
+            println!(
+                "  {} {} -> {} self memories{}",
+                "SELF".cyan().bold(),
+                matches[0].name,
+                links.len(),
+                stance
+                    .map(|s| format!(" ({})", s.as_str()))
+                    .unwrap_or_default()
+            );
+            for link in links {
+                let text = ledger
+                    .get(&link.atom_id)
+                    .map(|a| a.text.clone())
+                    .unwrap_or_else(|| "(atom not in ledger)".to_string());
+                println!(
+                    "  [{} imp={}{}] {}",
+                    link.stance.as_str(),
+                    link.importance,
+                    link.feeling
+                        .as_ref()
+                        .map(|f| format!(" feeling={f}"))
+                        .unwrap_or_default(),
+                    text
+                );
+            }
         }
         Cmd::StoreData { pairs, importance } => {
             let output_dir = Path::new(&config.paths.output_dir);

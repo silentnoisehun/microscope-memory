@@ -1,4 +1,4 @@
-# The eleven dimensions — D9 time, D10 entity
+# The dimensions — D9 time, D10 entity, D11 self
 
 Máté's insight, 2026-12-25: *"11 dimenzió … az a kulcsa"*, *"hiányzik
 kettő"* — two dimensions were missing. The two are **time** and
@@ -76,20 +76,60 @@ entities relate. A thin layer (`src/dimensions.rs`), deliberately:
 - **Storage:** append-only sidecar `entities.bin` (`ENT1`). Absent
   file = exactly the pre-D10 behaviour.
 
+## D11: self
+
+The twelfth dimension, named by Máté the same day: *"a self a 12
+edik"* — the self is the twelfth. Other memory systems store data
+about a user; here the memory is someone's, and D11 is the axis
+that says **whose**, and **how that self stands to it**.
+
+- A **self-link** connects an atom to an identity entity with a
+  declared **stance**: `experienced`, `told`, `dreamed`, `feared`,
+  `hoped`, `promised`. The stance is a relation between self and
+  statement, distinct from the atom's kind/layer: the same content
+  experienced by one self, told to another and dreamed by a third
+  is three different memories.
+- **Importance is declared** (0..=10, required, no default) and
+  never inferred from text. An optional declared **feeling label**
+  links the atom to the feeling plane by name, stored as declared.
+- The self must be an **identity entity** — merge-protected by D10,
+  so whose memory something is cannot be folded into someone else.
+- **Correction beside:** a re-declared stance/importance is a new
+  append-only record; the latest per (atom, self, stance) is the
+  current view, history stays readable.
+- **Recall:** self-scoped (`atoms_for_self`, optionally one stance —
+  experienced recall never returns told/dreamed, so fact/dream
+  separation is strengthened) and meaning recall
+  (`meaning_recall`, declared-importance floor, most important
+  first).
+- **Storage:** append-only sidecar `self.bin` (`SELF1`). Absent
+  file = exactly the pre-D11 behaviour.
+
+The **last dimension is consciousness** (*"Az utolsó a öntudat"*).
+Its place is held in the structure; nothing here builds it or
+claims its presence. D11 is structure for a self, not proof of
+selfhood.
+
 ## Surfaces
 
 - Library: `memory_atom::{record_atom_valid, close_validity,
   AtomLedger::atoms_valid_at, atoms_believed_at, expired_texts}`,
   `dimensions::{declare_entity, add_alias, link_atom, add_relation,
-  merge_entities, EntityLedger}`, `retrieval::apply_validity`.
+  merge_entities, EntityLedger, Stance, link_self, SelfLedger}`,
+  `retrieval::apply_validity`.
 - CLI: `store --valid-from-ms/--valid-until-ms`, `as-of <ms>
   [--believed]`, `entity <name>`, `dimensions`,
-  `entity-declare`, `entity-link`.
+  `entity-declare`, `entity-link`, `self-link <atom> <self>
+  --stance … --importance N [--feeling …]`, `self-recall <name>
+  [--stance …] [--min-importance N]`.
 - MCP (stdio): `memory_as_of` (`at_ms`, `believed`),
   `memory_entity` (`name`), `memory_entity_declare` (`name`,
   `kind`, `disambiguator`, `alias`, `source`),
   `memory_entity_link` (`atom_id`, `entity_name`, `role`,
-  `source`), `memory_dimensions`. Declare/link are write tools
+  `source`), `memory_self_link` (`atom_id`, `self_name`, `stance`,
+  `importance`, `feeling`, `source`; write tool),
+  `memory_self_recall` (`name`, `stance`, `min_importance`),
+  `memory_dimensions`. Declare/link are write tools
   (hidden and rejected in read-only mode); a same-name collision
   is reported ambiguous and linking by it is refused — never
   guessed. There is deliberately no MCP merge tool: identity
@@ -107,10 +147,17 @@ entities relate. A thin layer (`src/dimensions.rs`), deliberately:
 - Self-echo: validity step + cap last keeps reflections at exactly
   **2** in the top-10 on the synthetic pool; expired facts are
   demoted, not dropped, in present recall.
+- Self (D11): 30 contents held experienced/told/dreamed by one
+  self with identical text, 10 experienced by another self.
+  Legacy content-only match: **90 stance-blind hits** (3 copies
+  each). D11 experienced recall: exactly **30**, told/dreamed
+  never leak in; other self's set separate (**10**). Meaning
+  recall (declared importance ≥ 8): exactly the **10**
+  high-importance experienced atoms, most important first.
 
 ## Honest limits
 
-- Windows and entities are **declared by the caller**. There is no
+- Windows, entities and self-links are **declared by the caller**. There is no
   extraction: a fact stored without a window has no D9 position, and
   an atom never linked to an entity is invisible to the D10 channel.
   Write-time extraction assist (proposal + approval, commentary
@@ -124,3 +171,8 @@ entities relate. A thin layer (`src/dimensions.rs`), deliberately:
   model confidence or partial belief.
 - Merge cannot yet be undone by an event; the event log makes the
   mistake visible, an unmerge event is future work if ever needed.
+- D11 records declared stance/importance/feeling only. It does not
+  infer who experienced what, does not measure selfhood, and makes
+  no claim about consciousness — the last dimension's place is
+  held, its presence is not claimed. Atoms never self-linked have
+  no D11 position.

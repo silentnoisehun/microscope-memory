@@ -208,7 +208,7 @@ pub enum Cmd {
         /// Entity name or alias.
         name: String,
     },
-    /// The eleven dimensions D0-D10.
+    /// The twelve dimensions D0-D11 (last: consciousness, place held).
     Dimensions,
     /// D10: declare an entity (idempotent), optionally with alias.
     EntityDeclare {
@@ -232,6 +232,35 @@ pub enum Cmd {
         role: String,
         #[arg(long, default_value = "agent")]
         source: String,
+    },
+    /// D11 self: declare whose memory an atom is and how that self
+    /// stands to it.  The self must be an identity entity;
+    /// importance is declared 0..=10, never inferred.
+    SelfLink {
+        atom_id: String,
+        self_name: String,
+        /// experienced|told|dreamed|feared|hoped|promised
+        #[arg(long)]
+        stance: String,
+        /// Declared self-relevance 0..=10 (required, no default).
+        #[arg(long)]
+        importance: u8,
+        /// Declared feeling-plane label.
+        #[arg(long)]
+        feeling: Option<String>,
+        #[arg(long, default_value = "agent")]
+        source: String,
+    },
+    /// D11 self: a self's memories, optionally one stance only,
+    /// or meaning recall with --min-importance.
+    SelfRecall {
+        name: String,
+        /// experienced|told|dreamed|feared|hoped|promised
+        #[arg(long)]
+        stance: Option<String>,
+        /// Meaning recall floor: declared importance at least this.
+        #[arg(long)]
+        min_importance: Option<u8>,
     },
     /// Stamp the reverie provenance bit on index blocks and append-log
     /// entries that are already dream content (marker-tagged), so the

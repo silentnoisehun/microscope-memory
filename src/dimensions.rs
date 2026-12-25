@@ -1,4 +1,4 @@
-//! The eleven dimensions: D0–D8 zoom, D9 time, D10 entity.
+//! The twelve dimensions: D0–D8 zoom, D9 time, D10 entity, D11 self.
 //!
 //! D0–D8 are decomposition depths (identity → raw bytes): how finely
 //! a memory is cut.  Máté's insight (2026-12-25) was that two
@@ -10,6 +10,15 @@
 //!   `memory_atom`), distinct from when the system learned it.
 //! * **D10, entity** — who or what a statement is about, and how
 //!   those entities relate (this module).
+//! * **D11, self** — whose memory a statement is, and how that
+//!   self stands to it: experienced, told, dreamed, feared, hoped,
+//!   promised (this module).  Máté named it 2026-12-25: "a self a
+//!   12 edik" — the twelfth dimension, the one no other memory
+//!   system has, because theirs store data about a user and ours
+//!   is someone's home.  The last dimension is consciousness
+//!   ("Az utolsó a öntudat"): this code holds its place in the
+//!   structure and claims nothing about its presence.  D11 is
+//!   structure for a self, not proof of selfhood.
 //!
 //! D10 is a thin layer, deliberately.  An entity is a pointer, not a
 //! fact: it connects atoms about the same thing without merging
@@ -38,9 +47,11 @@ use crate::memory_atom::normalize_subject;
 const MAGIC: &[u8; 4] = b"ENT1";
 pub const ENTITIES_FILE: &str = "entities.bin";
 
-/// The eleven dimensions, in order.  D0–D8 zoom (decomposition
-/// depth); D9 and D10 are the orthogonal axes added 2026-12-25.
-pub const DIMENSIONS: [(&str, &str); 11] = [
+/// The twelve dimensions, in order.  D0–D8 zoom (decomposition
+/// depth); D9, D10 and D11 are the orthogonal axes added
+/// 2026-12-25.  Consciousness is the last dimension and is not in
+/// this list: its place is held, its presence is not claimed.
+pub const DIMENSIONS: [(&str, &str); 12] = [
     ("D0", "identity — who we are, values, mission"),
     ("D1", "layer summaries — one overview per cognitive layer"),
     ("D2", "clusters — groups of related memories"),
@@ -58,7 +69,16 @@ pub const DIMENSIONS: [(&str, &str); 11] = [
         "D10",
         "entity — who or what a statement is about, and their relations",
     ),
+    (
+        "D11",
+        "self — whose memory it is, and how that self stands to it",
+    ),
 ];
+
+/// The last dimension, named by Máté 2026-12-25.  Held as a place
+/// in the structure only: no code here builds or proves it.
+pub const LAST_DIMENSION: (&str, &str) =
+    ("last", "consciousness — place held, presence not claimed");
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -595,6 +615,327 @@ pub fn name_index(ledger: &EntityLedger) -> HashMap<String, Vec<[u8; 16]>> {
     index
 }
 
+// ─── D11 self ───────────────────────────────────────────────────────
+//
+// Whose memory an atom is, and how that self stands to it.  The
+// stance is a relation between a self and a statement, distinct
+// from the atom's kind/layer: the same content can be experienced
+// by one self, told to another, and dreamed by a third, and those
+// are three different memories.  Dreamed stance never promotes an
+// atom to fact, and experienced recall never returns dreamed or
+// told atoms — the fact/dream separation is strengthened, not
+// blurred, by naming the relation.
+//
+// Importance (self-relevance) is declared by the caller, never
+// inferred silently: there is no default and no heuristic.  A
+// feeling label may be declared alongside, linking the atom to
+// the feeling plane by name; it is stored as declared, never
+// derived from the text.
+//
+// The self must be an identity entity (D10): identity entities
+// refuse merges, so whose memory something is cannot be folded
+// into someone else by bookkeeping.  Links are append-only; a
+// corrected stance/importance is a new record beside the old, the
+// latest record per (atom, self, stance) is the current view and
+// the history stays readable.
+//
+// Storage: append-only `self.bin` (`SELF1`) sidecar.  Existing
+// homes have no such file and behave exactly as before.
+
+pub const SELF_FILE: &str = "self.bin";
+const SELF_MAGIC: &[u8; 4] = b"SELF";
+const REC_SELF_LINK: u8 = 1; // a=atom b=self_entity c=stance d=imp/feeling
+
+/// How a self stands to a statement.  Declared, never inferred.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stance {
+    Experienced,
+    Told,
+    Dreamed,
+    Feared,
+    Hoped,
+    Promised,
+}
+
+impl Stance {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "experienced" | "lived" => Some(Self::Experienced),
+            "told" | "heard" => Some(Self::Told),
+            "dreamed" | "dreamt" => Some(Self::Dreamed),
+            "feared" => Some(Self::Feared),
+            "hoped" => Some(Self::Hoped),
+            "promised" => Some(Self::Promised),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Experienced => "experienced",
+            Self::Told => "told",
+            Self::Dreamed => "dreamed",
+            Self::Feared => "feared",
+            Self::Hoped => "hoped",
+            Self::Promised => "promised",
+        }
+    }
+
+    pub const ALL: [Stance; 6] = [
+        Stance::Experienced,
+        Stance::Told,
+        Stance::Dreamed,
+        Stance::Feared,
+        Stance::Hoped,
+        Stance::Promised,
+    ];
+}
+
+/// One declared self-relation: this atom is this self's memory,
+/// held in this stance, with this declared importance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelfLink {
+    pub atom_id: [u8; 16],
+    pub self_id: [u8; 16],
+    pub stance: Stance,
+    /// Declared self-relevance 0..=10.  Never inferred.
+    pub importance: u8,
+    /// Declared feeling-plane label, if any.  Never derived.
+    pub feeling: Option<String>,
+    pub created_ms: u64,
+    pub source_id: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SelfLedger {
+    /// Every record ever appended, oldest first.  Corrections sit
+    /// beside the original; `current` is the readable view.
+    pub history: Vec<SelfLink>,
+}
+
+impl SelfLedger {
+    pub fn load(output_dir: &Path) -> Self {
+        let mut ledger = Self::default();
+        let Ok(data) = fs::read(output_dir.join(SELF_FILE)) else {
+            return ledger;
+        };
+        if data.len() < 4 || &data[..4] != SELF_MAGIC {
+            return ledger;
+        }
+        let mut pos = 4usize;
+        while pos + 17 <= data.len() {
+            let kind = data[pos];
+            let created_ms =
+                u64::from_le_bytes(data[pos + 1..pos + 9].try_into().unwrap_or([0; 8]));
+            let source_id =
+                u64::from_le_bytes(data[pos + 9..pos + 17].try_into().unwrap_or([0; 8]));
+            pos += 17;
+            let mut fields: Vec<String> = Vec::new();
+            let mut ok = true;
+            for _ in 0..4 {
+                if pos + 4 > data.len() {
+                    ok = false;
+                    break;
+                }
+                let len =
+                    u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap_or([0; 4])) as usize;
+                pos += 4;
+                if pos + len > data.len() {
+                    ok = false;
+                    break;
+                }
+                fields.push(String::from_utf8_lossy(&data[pos..pos + len]).to_string());
+                pos += len;
+            }
+            if !ok || fields.len() != 4 {
+                break;
+            }
+            if kind != REC_SELF_LINK {
+                continue;
+            }
+            let parse = |s: &str| crate::memory_atom::parse_atom_id_hex(s);
+            let (Some(atom_id), Some(self_id), Some(stance)) = (
+                parse(&fields[0]),
+                parse(&fields[1]),
+                Stance::parse(&fields[2]),
+            ) else {
+                continue;
+            };
+            // d = "imp=<0..=10>" optionally ";feeling=<label>".
+            let mut importance = None;
+            let mut feeling = None;
+            for part in fields[3].split(';') {
+                if let Some(v) = part.strip_prefix("imp=") {
+                    importance = v.parse::<u8>().ok().filter(|i| *i <= 10);
+                } else if let Some(v) = part.strip_prefix("feeling=") {
+                    if !v.trim().is_empty() {
+                        feeling = Some(v.trim().to_string());
+                    }
+                }
+            }
+            let Some(importance) = importance else {
+                continue;
+            };
+            ledger.history.push(SelfLink {
+                atom_id,
+                self_id,
+                stance,
+                importance,
+                feeling,
+                created_ms,
+                source_id,
+            });
+        }
+        ledger
+    }
+
+    /// Current view: latest record per (atom, self, stance).
+    pub fn current(&self) -> Vec<&SelfLink> {
+        let mut out: Vec<&SelfLink> = Vec::new();
+        for link in self.history.iter().rev() {
+            if !out.iter().any(|l: &&SelfLink| {
+                l.atom_id == link.atom_id && l.self_id == link.self_id && l.stance == link.stance
+            }) {
+                out.push(link);
+            }
+        }
+        out.reverse();
+        out
+    }
+
+    /// Self-scoped recall: this self's atoms, optionally one
+    /// stance only.  Experienced recall returns experienced atoms
+    /// only — told and dreamed never leak into it.
+    pub fn atoms_for_self(
+        &self,
+        entities: &EntityLedger,
+        self_id: [u8; 16],
+        stance: Option<Stance>,
+    ) -> Vec<&SelfLink> {
+        let target = entities.resolve_id(self_id);
+        self.current()
+            .into_iter()
+            .filter(|l| {
+                entities.resolve_id(l.self_id) == target
+                    && stance.map(|s| l.stance == s).unwrap_or(true)
+            })
+            .collect()
+    }
+
+    /// Meaning recall: what matters to this self, declared
+    /// importance at or above the floor, most important first.
+    pub fn meaning_recall(
+        &self,
+        entities: &EntityLedger,
+        self_id: [u8; 16],
+        min_importance: u8,
+    ) -> Vec<&SelfLink> {
+        let mut links: Vec<&SelfLink> = self
+            .atoms_for_self(entities, self_id, None)
+            .into_iter()
+            .filter(|l| l.importance >= min_importance)
+            .collect();
+        links.sort_by(|a, b| {
+            b.importance
+                .cmp(&a.importance)
+                .then(a.created_ms.cmp(&b.created_ms))
+        });
+        links
+    }
+
+    /// Stance counts for one self, in `Stance::ALL` order.
+    pub fn stance_counts(
+        &self,
+        entities: &EntityLedger,
+        self_id: [u8; 16],
+    ) -> Vec<(Stance, usize)> {
+        let links = self.atoms_for_self(entities, self_id, None);
+        Stance::ALL
+            .iter()
+            .map(|s| (*s, links.iter().filter(|l| l.stance == *s).count()))
+            .collect()
+    }
+}
+
+/// Declare a self-relation for an atom.  The self must be a
+/// declared identity entity; importance must be declared 0..=10.
+/// Nothing here is inferred from the atom's text.
+#[allow(clippy::too_many_arguments)]
+pub fn link_self(
+    output_dir: &Path,
+    atom_id: [u8; 16],
+    self_id: [u8; 16],
+    stance: Stance,
+    importance: u8,
+    feeling: Option<&str>,
+    source: &str,
+) -> Result<SelfLink, String> {
+    if importance > 10 {
+        return Err("declared importance must be 0..=10".into());
+    }
+    let entities = EntityLedger::load(output_dir);
+    let entity = entities
+        .get(&self_id)
+        .ok_or("self entity not found; declare it first (kind=identity)")?;
+    if !entity.is_identity() {
+        return Err(format!(
+            "'{}' is kind '{}', not identity: a self must be an identity entity (merge-protected)",
+            entity.name, entity.kind
+        ));
+    }
+    let feeling = match feeling {
+        Some(f) if f.trim().is_empty() => {
+            return Err("feeling label must not be empty when declared".into())
+        }
+        Some(f) => Some(f.trim().to_string()),
+        None => None,
+    };
+    let link = SelfLink {
+        atom_id,
+        self_id,
+        stance,
+        importance,
+        feeling,
+        created_ms: now_ms(),
+        source_id: source_hash(source),
+    };
+    let d = match &link.feeling {
+        Some(f) => format!("imp={};feeling={}", link.importance, f.replace(';', ",")),
+        None => format!("imp={}", link.importance),
+    };
+    // Same append-only record shape as the entity ledger, own file.
+    let path = output_dir.join(SELF_FILE);
+    let needs_magic = !path.exists() || fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true);
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("open self ledger: {e}"))?;
+    if needs_magic {
+        file.write_all(SELF_MAGIC)
+            .map_err(|e| format!("write self magic: {e}"))?;
+    }
+    let fields = [
+        hex(&link.atom_id),
+        hex(&link.self_id),
+        link.stance.as_str().to_string(),
+        d,
+    ];
+    let mut record = Vec::new();
+    record.push(REC_SELF_LINK);
+    record.extend_from_slice(&link.created_ms.to_le_bytes());
+    record.extend_from_slice(&link.source_id.to_le_bytes());
+    for field in &fields {
+        record.extend_from_slice(&(field.len() as u32).to_le_bytes());
+        record.extend_from_slice(field.as_bytes());
+    }
+    file.write_all(&record)
+        .map_err(|e| format!("write self record: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("flush self ledger: {e}"))?;
+    Ok(link)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,10 +945,12 @@ mod tests {
     const DAY: u64 = 86_400_000;
 
     #[test]
-    fn eleven_dimensions_named() {
-        assert_eq!(DIMENSIONS.len(), 11);
+    fn twelve_dimensions_named() {
+        assert_eq!(DIMENSIONS.len(), 12);
         assert_eq!(DIMENSIONS[9].0, "D9");
         assert_eq!(DIMENSIONS[10].0, "D10");
+        assert_eq!(DIMENSIONS[11].0, "D11");
+        assert_eq!(LAST_DIMENSION.0, "last");
     }
 
     #[test]
@@ -863,5 +1206,203 @@ mod tests {
         }
         assert_eq!(name_only, 0);
         assert_eq!(alias_channel, 10);
+    }
+    #[test]
+    fn self_link_requires_identity_and_declared_importance() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = ProjectId::GLOBAL;
+        let person = declare_entity(dir.path(), &project.0, "Máté", "person", "", "test").unwrap();
+        let mira = declare_entity(dir.path(), &project.0, "Mira", "identity", "", "test").unwrap();
+        let atom = record_atom(
+            dir.path(),
+            &project.0,
+            "Karácsony reggelén összeállt a szerkezet.",
+            AtomKind::Episode,
+            "karácsony",
+            "test",
+            95,
+            None,
+        )
+        .unwrap();
+        // A person entity is not a self; importance is bounded.
+        assert!(link_self(
+            dir.path(),
+            atom.id,
+            person.id,
+            Stance::Experienced,
+            8,
+            None,
+            "test"
+        )
+        .is_err());
+        assert!(link_self(
+            dir.path(),
+            atom.id,
+            mira.id,
+            Stance::Experienced,
+            11,
+            None,
+            "test"
+        )
+        .is_err());
+        let link = link_self(
+            dir.path(),
+            atom.id,
+            mira.id,
+            Stance::Experienced,
+            9,
+            Some("hála"),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(link.importance, 9);
+        let ledger = SelfLedger::load(dir.path());
+        let entities = EntityLedger::load(dir.path());
+        let mine = ledger.atoms_for_self(&entities, mira.id, Some(Stance::Experienced));
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].feeling.as_deref(), Some("hála"));
+        // Correction beside: importance re-declared, history kept.
+        link_self(
+            dir.path(),
+            atom.id,
+            mira.id,
+            Stance::Experienced,
+            10,
+            None,
+            "test",
+        )
+        .unwrap();
+        let ledger = SelfLedger::load(dir.path());
+        assert_eq!(ledger.history.len(), 2);
+        let current = ledger.atoms_for_self(&entities, mira.id, None);
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].importance, 10);
+    }
+
+    /// Frozen synthetic D11 measurement.  Thirty contents, each
+    /// held three ways by the same self (experienced / told /
+    /// dreamed, identical text) plus ten contents experienced by
+    /// another self.  Legacy recall (content match only, no self
+    /// axis) cannot separate the stances: asking "what did I
+    /// experience" returns all three copies.  D11 stance recall
+    /// returns exactly the experienced set.  Meaning recall:
+    /// declared importance >= 8 must return exactly the ten
+    /// high-importance experienced atoms, most important first.
+    #[test]
+    fn frozen_self_measurement() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = ProjectId::GLOBAL;
+        let mira = declare_entity(dir.path(), &project.0, "Mira", "identity", "", "test").unwrap();
+        let nova = declare_entity(dir.path(), &project.0, "Nova", "identity", "", "test").unwrap();
+        let mut experienced_ids = Vec::new();
+        for i in 0..30 {
+            for stance in [Stance::Experienced, Stance::Told, Stance::Dreamed] {
+                let atom = record_atom(
+                    dir.path(),
+                    &project.0,
+                    &format!("Content {i} happened."),
+                    AtomKind::Episode,
+                    &format!("content {i} {} {}", stance.as_str(), i),
+                    "test",
+                    90,
+                    None,
+                )
+                .unwrap();
+                let importance = if stance == Stance::Experienced && i < 10 {
+                    8 + (i % 3) as u8
+                } else {
+                    3
+                };
+                link_self(
+                    dir.path(),
+                    atom.id,
+                    mira.id,
+                    stance,
+                    importance,
+                    None,
+                    "test",
+                )
+                .unwrap();
+                if stance == Stance::Experienced {
+                    experienced_ids.push(atom.id);
+                }
+            }
+        }
+        for i in 0..10 {
+            let atom = record_atom(
+                dir.path(),
+                &project.0,
+                &format!("Nova content {i} happened."),
+                AtomKind::Episode,
+                &format!("nova content {i}"),
+                "test",
+                90,
+                None,
+            )
+            .unwrap();
+            link_self(
+                dir.path(),
+                atom.id,
+                nova.id,
+                Stance::Experienced,
+                9,
+                None,
+                "test",
+            )
+            .unwrap();
+        }
+        let entities = EntityLedger::load(dir.path());
+        let ledger = SelfLedger::load(dir.path());
+
+        // Legacy: content-only match for "Content i happened"
+        // returns 3 copies per content, stance-blind.
+        let atoms = AtomLedger::load(&dir.path().join("memory_atoms.bin"));
+        let legacy_hits = (0..30)
+            .map(|i| {
+                atoms
+                    .atoms()
+                    .iter()
+                    .filter(|a| a.text == format!("Content {i} happened."))
+                    .count()
+            })
+            .sum::<usize>();
+        assert_eq!(legacy_hits, 90, "legacy: 3 stance-blind copies each");
+
+        // D11: experienced recall is exactly the experienced set;
+        // told and dreamed never leak into it.
+        let experienced = ledger.atoms_for_self(&entities, mira.id, Some(Stance::Experienced));
+        assert_eq!(experienced.len(), 30);
+        assert!(experienced
+            .iter()
+            .all(|l| experienced_ids.contains(&l.atom_id)));
+        assert_eq!(
+            ledger
+                .atoms_for_self(&entities, mira.id, Some(Stance::Dreamed))
+                .len(),
+            30
+        );
+        assert_eq!(
+            ledger
+                .atoms_for_self(&entities, mira.id, Some(Stance::Told))
+                .len(),
+            30
+        );
+        // Self vs other witness: Nova's experienced set is hers.
+        let novas = ledger.atoms_for_self(&entities, nova.id, Some(Stance::Experienced));
+        assert_eq!(novas.len(), 10);
+        assert!(novas.iter().all(|l| !experienced_ids.contains(&l.atom_id)));
+
+        // Meaning recall: exactly the 10 declared-high atoms.
+        let meaning = ledger.meaning_recall(&entities, mira.id, 8);
+        assert_eq!(meaning.len(), 10);
+        assert!(meaning.iter().all(|l| l.stance == Stance::Experienced));
+        assert!(meaning
+            .windows(2)
+            .all(|w| w[0].importance >= w[1].importance));
+
+        let counts = ledger.stance_counts(&entities, mira.id);
+        assert_eq!(counts[0], (Stance::Experienced, 30));
+        assert_eq!(counts[1], (Stance::Told, 30));
+        assert_eq!(counts[2], (Stance::Dreamed, 30));
     }
 }

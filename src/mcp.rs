@@ -63,6 +63,7 @@ const WRITE_TOOLS: &[&str] = &[
     "memory_code_graph",
     "memory_entity_declare",
     "memory_entity_link",
+    "memory_self_link",
     "feeling_remember",
     "feeling_correct",
     "feeling_cryo",
@@ -266,6 +267,8 @@ fn handle_tools_call_with_hooks(
         "memory_entity" => tool_entity(config, &args),
         "memory_entity_declare" => tool_entity_declare(config, &args),
         "memory_entity_link" => tool_entity_link(config, &args),
+        "memory_self_link" => tool_self_link(config, &args),
+        "memory_self_recall" => tool_self_recall(config, &args),
         "memory_dimensions" => tool_dimensions(),
         _ => Err(format!("Unknown tool: {}", tool_name)),
     };
@@ -1822,11 +1825,176 @@ fn tool_entity_link(config: &Config, args: &Value) -> Result<String, String> {
     ))
 }
 
-/// `memory_dimensions`: the eleven dimensions D0–D10.
+/// `memory_dimensions`: the twelve dimensions D0–D11, plus the
+/// last dimension whose place is held.
 fn tool_dimensions() -> Result<String, String> {
     let mut out = String::new();
     for (name, meaning) in crate::dimensions::DIMENSIONS {
         out.push_str(&format!("  {name}  {meaning}\n"));
+    }
+    let (name, meaning) = crate::dimensions::LAST_DIMENSION;
+    out.push_str(&format!("  {name}  {meaning}\n"));
+    Ok(out)
+}
+
+/// `memory_self_link`: D11 — declare whose memory an atom is and
+/// how that self stands to it.  Self must resolve to exactly one
+/// identity entity; importance is required and declared, never
+/// inferred.  Write tool.
+fn tool_self_link(config: &Config, args: &Value) -> Result<String, String> {
+    let atom_id_str = args
+        .get("atom_id")
+        .and_then(|v| v.as_str())
+        .ok_or("Missing required parameter: atom_id")?;
+    let self_name = args
+        .get("self_name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Missing required parameter: self_name")?;
+    let stance_str = args
+        .get("stance")
+        .and_then(|v| v.as_str())
+        .ok_or("Missing required parameter: stance")?;
+    let stance = crate::dimensions::Stance::parse(stance_str).ok_or_else(|| {
+        format!("stance must be experienced|told|dreamed|feared|hoped|promised, got '{stance_str}'")
+    })?;
+    let importance = args
+        .get("importance")
+        .and_then(|v| v.as_u64())
+        .ok_or("Missing required parameter: importance (declared 0..=10, never inferred)")?;
+    if importance > 10 {
+        return Err("importance must be 0..=10".into());
+    }
+    let feeling = args.get("feeling").and_then(|v| v.as_str());
+    let source = args
+        .get("source")
+        .and_then(|v| v.as_str())
+        .unwrap_or("agent");
+    let atom_id = parse_atom_id_hex(atom_id_str)
+        .ok_or_else(|| format!("atom_id must be 32 hex chars, got '{atom_id_str}'"))?;
+    let output_dir = Path::new(&config.paths.output_dir);
+    let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+    if ledger.get(&atom_id).is_none() {
+        return Err(format!(
+            "atom {} not found in the atom ledger; nothing linked",
+            hex16(&atom_id)
+        ));
+    }
+    let entities = crate::dimensions::EntityLedger::load(output_dir);
+    let matches = entities.resolve_name(self_name);
+    let entity = match matches.as_slice() {
+        [only] => *only,
+        [] => {
+            return Err(format!(
+                "self '{}' resolves to 0 entities; declare it first (memory_entity_declare kind=identity)",
+                self_name
+            ))
+        }
+        many => {
+            return Err(format!(
+                "self '{}' is ambiguous: resolves to {} entities; not guessing",
+                self_name,
+                many.len()
+            ))
+        }
+    };
+    let link = crate::dimensions::link_self(
+        output_dir,
+        atom_id,
+        entity.id,
+        stance,
+        importance as u8,
+        feeling,
+        source,
+    )?;
+    Ok(format!(
+        "SELF {} {} imp={}{} atom {}",
+        entity.name,
+        link.stance.as_str(),
+        link.importance,
+        link.feeling
+            .as_ref()
+            .map(|f| format!(" feeling={f}"))
+            .unwrap_or_default(),
+        hex16(&atom_id)
+    ))
+}
+
+/// `memory_self_recall`: D11 — a self's memories, optionally one
+/// stance only (experienced never returns told/dreamed), or
+/// meaning recall with min_importance (declared importance floor,
+/// most important first).
+fn tool_self_recall(config: &Config, args: &Value) -> Result<String, String> {
+    let name = args
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Missing required parameter: name")?;
+    let stance = match args.get("stance").and_then(|v| v.as_str()) {
+        Some(v) => Some(crate::dimensions::Stance::parse(v).ok_or_else(|| {
+            format!("stance must be experienced|told|dreamed|feared|hoped|promised, got '{v}'")
+        })?),
+        None => None,
+    };
+    let min_importance = args.get("min_importance").and_then(|v| v.as_u64());
+    if let Some(m) = min_importance {
+        if m > 10 {
+            return Err("min_importance must be 0..=10".into());
+        }
+    }
+    let output_dir = Path::new(&config.paths.output_dir);
+    let entities = crate::dimensions::EntityLedger::load(output_dir);
+    let matches = entities.resolve_name(name);
+    let entity = match matches.as_slice() {
+        [only] => *only,
+        [] => {
+            return Ok(format!(
+                "SELF '{}' -> 0 entities (declare kind=identity first)\n",
+                name
+            ))
+        }
+        many => {
+            return Err(format!(
+                "self '{}' is ambiguous: resolves to {} entities; not guessing",
+                name,
+                many.len()
+            ))
+        }
+    };
+    let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
+    let self_ledger = crate::dimensions::SelfLedger::load(output_dir);
+    let links: Vec<&crate::dimensions::SelfLink> = match min_importance {
+        Some(floor) => self_ledger
+            .meaning_recall(&entities, entity.id, floor as u8)
+            .into_iter()
+            .filter(|l| stance.map(|s| l.stance == s).unwrap_or(true))
+            .collect(),
+        None => self_ledger.atoms_for_self(&entities, entity.id, stance),
+    };
+    let mut out = format!(
+        "SELF {} -> {} self memories{}\n",
+        entity.name,
+        links.len(),
+        stance
+            .map(|s| format!(" ({})", s.as_str()))
+            .unwrap_or_default()
+    );
+    for link in links {
+        let text = ledger
+            .get(&link.atom_id)
+            .map(|a| a.text.clone())
+            .unwrap_or_else(|| "(atom not in ledger)".to_string());
+        out.push_str(&format!(
+            "  [{} imp={}{}] {} (atom {})\n",
+            link.stance.as_str(),
+            link.importance,
+            link.feeling
+                .as_ref()
+                .map(|f| format!(" feeling={f}"))
+                .unwrap_or_default(),
+            text,
+            hex16(&link.atom_id)
+        ));
     }
     Ok(out)
 }
@@ -4709,6 +4877,8 @@ mod tests {
             "memory_entity",
             "memory_entity_declare",
             "memory_entity_link",
+            "memory_self_link",
+            "memory_self_recall",
             "memory_dimensions",
         ] {
             assert!(names.contains(&name), "tools/list must include {}", name);
@@ -4720,6 +4890,8 @@ mod tests {
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(!names.contains(&"memory_entity_declare"));
         assert!(!names.contains(&"memory_entity_link"));
+        assert!(!names.contains(&"memory_self_link"));
+        assert!(names.contains(&"memory_self_recall"));
         assert!(names.contains(&"memory_as_of"));
         assert!(names.contains(&"memory_entity"));
         assert!(names.contains(&"memory_dimensions"));
@@ -4815,9 +4987,103 @@ mod tests {
         assert!(believed.contains("(believed then)"), "{believed}");
 
         let dims = tool_dimensions().unwrap();
-        assert_eq!(dims.lines().count(), 11, "{dims}");
+        assert_eq!(dims.lines().count(), 13, "{dims}");
         assert!(dims.contains("D9"), "{dims}");
         assert!(dims.contains("D10"), "{dims}");
+        assert!(dims.contains("D11"), "{dims}");
+        assert!(dims.contains("consciousness"), "{dims}");
+    }
+
+    #[test]
+    fn test_self_link_recall_stance_and_meaning_roundtrip() {
+        let (config, dir) = code_test_config();
+        let output = dir.path();
+        tool_entity_declare(
+            &config,
+            &serde_json::json!({ "name": "Mira", "kind": "identity", "source": "test" }),
+        )
+        .unwrap();
+        tool_entity_declare(
+            &config,
+            &serde_json::json!({ "name": "Máté", "kind": "person", "source": "test" }),
+        )
+        .unwrap();
+        let lived = crate::memory_atom::record_atom(
+            output,
+            &config.project_id.0,
+            "A szerkezet összeállt karácsony reggelén.",
+            crate::memory_atom::AtomKind::Episode,
+            "szerkezet lived",
+            "test",
+            95,
+            None,
+        )
+        .unwrap();
+        let dreamed = crate::memory_atom::record_atom(
+            output,
+            &config.project_id.0,
+            "A szerkezet összeállt karácsony reggelén.",
+            crate::memory_atom::AtomKind::Episode,
+            "szerkezet dreamed",
+            "test",
+            60,
+            None,
+        )
+        .unwrap();
+        // Importance is required and declared; a person is not a self.
+        assert!(tool_self_link(
+            &config,
+            &serde_json::json!({
+                "atom_id": lived.id_hex(), "self_name": "Mira", "stance": "experienced"
+            }),
+        )
+        .is_err());
+        assert!(tool_self_link(
+            &config,
+            &serde_json::json!({
+                "atom_id": lived.id_hex(), "self_name": "Máté",
+                "stance": "experienced", "importance": 9
+            }),
+        )
+        .is_err());
+        let linked = tool_self_link(
+            &config,
+            &serde_json::json!({
+                "atom_id": lived.id_hex(), "self_name": "Mira",
+                "stance": "experienced", "importance": 9, "feeling": "hála",
+                "source": "test"
+            }),
+        )
+        .unwrap();
+        assert!(linked.contains("SELF Mira experienced imp=9"), "{linked}");
+        tool_self_link(
+            &config,
+            &serde_json::json!({
+                "atom_id": dreamed.id_hex(), "self_name": "Mira",
+                "stance": "dreamed", "importance": 4, "source": "test"
+            }),
+        )
+        .unwrap();
+
+        // Experienced recall never returns the dreamed copy.
+        let experienced = tool_self_recall(
+            &config,
+            &serde_json::json!({ "name": "Mira", "stance": "experienced" }),
+        )
+        .unwrap();
+        assert!(experienced.contains("-> 1 self memories"), "{experienced}");
+        assert!(experienced.contains("feeling=hála"), "{experienced}");
+        let all = tool_self_recall(&config, &serde_json::json!({ "name": "Mira" })).unwrap();
+        assert!(all.contains("-> 2 self memories"), "{all}");
+        // Meaning recall: only the declared-important one.
+        let meaning = tool_self_recall(
+            &config,
+            &serde_json::json!({ "name": "Mira", "min_importance": 8 }),
+        )
+        .unwrap();
+        assert!(meaning.contains("-> 1 self memories"), "{meaning}");
+        assert!(is_write_tool("memory_self_link"));
+        assert!(!is_write_tool("memory_self_recall"));
     }
 
     #[test]

@@ -181,6 +181,7 @@ const REC_ALIAS: u8 = 2; // a=entity_id b=alias
 const REC_MENTION: u8 = 3; // a=atom_id b=entity_id c=role
 const REC_RELATION: u8 = 4; // a=from b=to c=kind d=provenance_atom
 const REC_MERGE: u8 = 5; // a=from b=into c=reason
+const REC_RENAME: u8 = 6; // a=entity b=new_name (one edit, atoms untouched)
 
 fn append_record(
     output_dir: &Path,
@@ -310,6 +311,13 @@ impl EntityLedger {
                         });
                     }
                 }
+                REC_RENAME => {
+                    if let Some(id) = parse(&fields[0]) {
+                        if let Some(entity) = ledger.entities.iter_mut().find(|e| e.id == id) {
+                            entity.name = fields[1].clone();
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -424,6 +432,18 @@ pub fn declare_entity(
     let id = entity_id(project_id, name, kind, disambiguator);
     let ledger = EntityLedger::load(output_dir);
     if let Some(existing) = ledger.get(&id) {
+        // Backfill the D10 space for a pre-space home.
+        crate::spaces::mirror_entity_node(
+            output_dir,
+            existing.id,
+            &existing.name,
+            &existing.kind,
+            &existing.disambiguator,
+            source,
+        )?;
+        if existing.is_identity() {
+            crate::spaces::mirror_witness(output_dir, existing.id, &existing.name, source)?;
+        }
         return Ok(existing.clone());
     }
     let entity = Entity {
@@ -446,6 +466,17 @@ pub fn declare_entity(
             &entity.disambiguator,
         ],
     )?;
+    crate::spaces::mirror_entity_node(
+        output_dir,
+        entity.id,
+        &entity.name,
+        &entity.kind,
+        &entity.disambiguator,
+        source,
+    )?;
+    if entity.is_identity() {
+        crate::spaces::mirror_witness(output_dir, entity.id, &entity.name, source)?;
+    }
     Ok(entity)
 }
 
@@ -488,7 +519,8 @@ pub fn add_alias(
         now_ms(),
         source_hash(source),
         [&hex(&entity_id), alias.trim(), "", ""],
-    )
+    )?;
+    crate::spaces::mirror_alias(output_dir, entity_id, alias, source)
 }
 
 /// Link an atom to an entity it is about (mention edge).
@@ -509,7 +541,8 @@ pub fn link_atom(
         now_ms(),
         source_hash(source),
         [&hex(&atom_id), &hex(&entity_id), role.trim(), ""],
-    )
+    )?;
+    crate::spaces::mirror_entity_placement(output_dir, atom_id, entity_id, role, source)
 }
 
 /// Record a relation edge between entities.  The stating atom is
@@ -543,7 +576,8 @@ pub fn add_relation(
             kind.trim(),
             &hex(&provenance_atom_id),
         ],
-    )
+    )?;
+    crate::spaces::mirror_relation(output_dir, from_id, to_id, kind, provenance_atom_id, source)
 }
 
 /// Merge one entity into another as a recorded event.  Refused for
@@ -590,7 +624,63 @@ pub fn merge_entities(
         event.source_id,
         [&hex(&from_id), &hex(&into_id), &event.reason, ""],
     )?;
+    crate::spaces::mirror_merge(output_dir, from_id, into_id, &event.reason, source)?;
     Ok(event)
+}
+
+/// Rename an entity: one recorded edit in both the ENT1 archive
+/// and the D10 entity space.  Aliases keep resolving and placed
+/// atoms need no rewrite.  Refused when the new name already names
+/// or aliases a different entity.
+pub fn rename_entity(
+    output_dir: &Path,
+    entity_id: [u8; 16],
+    new_name: &str,
+    source: &str,
+) -> Result<(), String> {
+    if new_name.trim().is_empty() {
+        return Err("entity name must not be empty".into());
+    }
+    let ledger = EntityLedger::load(output_dir);
+    let entity = ledger.get(&entity_id).ok_or("entity not found")?.clone();
+    if normalize_subject(&entity.name) == normalize_subject(new_name) {
+        return Ok(());
+    }
+    let wanted = normalize_subject(new_name);
+    for other in &ledger.entities {
+        if ledger.resolve_id(other.id) != ledger.resolve_id(entity_id)
+            && normalize_subject(&other.name) == wanted
+        {
+            return Err(format!(
+                "name '{new_name}' already names a different entity"
+            ));
+        }
+    }
+    for (owner, alias) in &ledger.aliases {
+        if ledger.resolve_id(*owner) != ledger.resolve_id(entity_id)
+            && normalize_subject(alias) == wanted
+        {
+            return Err(format!(
+                "name '{new_name}' is an alias of a different entity"
+            ));
+        }
+    }
+    append_record(
+        output_dir,
+        REC_RENAME,
+        now_ms(),
+        source_hash(source),
+        [&hex(&entity_id), new_name.trim(), "", ""],
+    )?;
+    crate::spaces::mirror_entity_node(
+        output_dir,
+        entity.id,
+        &entity.name,
+        &entity.kind,
+        &entity.disambiguator,
+        source,
+    )?;
+    crate::spaces::rename_entity_space(output_dir, entity_id, new_name, source)
 }
 
 /// Convenience index for callers that resolve many names at once.
@@ -645,6 +735,7 @@ pub fn name_index(ledger: &EntityLedger) -> HashMap<String, Vec<[u8; 16]>> {
 pub const SELF_FILE: &str = "self.bin";
 const SELF_MAGIC: &[u8; 4] = b"SELF";
 const REC_SELF_LINK: u8 = 1; // a=atom b=self_entity c=stance d=imp/feeling
+const REC_SELF_MOVE: u8 = 2; // a=atom b=self_entity c=from_stance d=to_stance
 
 /// How a self stands to a statement.  Declared, never inferred.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -706,11 +797,23 @@ pub struct SelfLink {
     pub source_id: u64,
 }
 
+#[derive(Clone, Debug)]
+enum SelfEvent {
+    Link(SelfLink),
+    Move {
+        atom_id: [u8; 16],
+        self_id: [u8; 16],
+        from: Stance,
+        to: Stance,
+    },
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SelfLedger {
-    /// Every record ever appended, oldest first.  Corrections sit
-    /// beside the original; `current` is the readable view.
+    /// Every link record ever appended, oldest first.  Corrections
+    /// sit beside the original; `current` is the readable view.
     pub history: Vec<SelfLink>,
+    events: Vec<SelfEvent>,
 }
 
 impl SelfLedger {
@@ -750,6 +853,23 @@ impl SelfLedger {
             if !ok || fields.len() != 4 {
                 break;
             }
+            if kind == REC_SELF_MOVE {
+                let parse = |s: &str| crate::memory_atom::parse_atom_id_hex(s);
+                if let (Some(atom_id), Some(self_id), Some(from), Some(to)) = (
+                    parse(&fields[0]),
+                    parse(&fields[1]),
+                    Stance::parse(&fields[2]),
+                    Stance::parse(&fields[3]),
+                ) {
+                    ledger.events.push(SelfEvent::Move {
+                        atom_id,
+                        self_id,
+                        from,
+                        to,
+                    });
+                }
+                continue;
+            }
             if kind != REC_SELF_LINK {
                 continue;
             }
@@ -776,7 +896,7 @@ impl SelfLedger {
             let Some(importance) = importance else {
                 continue;
             };
-            ledger.history.push(SelfLink {
+            let link = SelfLink {
                 atom_id,
                 self_id,
                 stance,
@@ -784,22 +904,46 @@ impl SelfLedger {
                 feeling,
                 created_ms,
                 source_id,
-            });
+            };
+            ledger.history.push(link.clone());
+            ledger.events.push(SelfEvent::Link(link));
         }
         ledger
     }
 
-    /// Current view: latest record per (atom, self, stance).
-    pub fn current(&self) -> Vec<&SelfLink> {
-        let mut out: Vec<&SelfLink> = Vec::new();
-        for link in self.history.iter().rev() {
-            if !out.iter().any(|l: &&SelfLink| {
-                l.atom_id == link.atom_id && l.self_id == link.self_id && l.stance == link.stance
-            }) {
-                out.push(link);
+    /// Current view: latest record per (atom, self, stance), with
+    /// stance moves applied in record order.
+    pub fn current(&self) -> Vec<SelfLink> {
+        let mut out: Vec<SelfLink> = Vec::new();
+        for event in &self.events {
+            match event {
+                SelfEvent::Link(link) => {
+                    out.retain(|l| {
+                        !(l.atom_id == link.atom_id
+                            && l.self_id == link.self_id
+                            && l.stance == link.stance)
+                    });
+                    out.push(link.clone());
+                }
+                SelfEvent::Move {
+                    atom_id,
+                    self_id,
+                    from,
+                    to,
+                } => {
+                    if let Some(pos) = out.iter().position(|l| {
+                        l.atom_id == *atom_id && l.self_id == *self_id && l.stance == *from
+                    }) {
+                        let mut moved = out.remove(pos);
+                        moved.stance = *to;
+                        out.retain(|l| {
+                            !(l.atom_id == *atom_id && l.self_id == *self_id && l.stance == *to)
+                        });
+                        out.push(moved);
+                    }
+                }
             }
         }
-        out.reverse();
         out
     }
 
@@ -811,7 +955,7 @@ impl SelfLedger {
         entities: &EntityLedger,
         self_id: [u8; 16],
         stance: Option<Stance>,
-    ) -> Vec<&SelfLink> {
+    ) -> Vec<SelfLink> {
         let target = entities.resolve_id(self_id);
         self.current()
             .into_iter()
@@ -829,8 +973,8 @@ impl SelfLedger {
         entities: &EntityLedger,
         self_id: [u8; 16],
         min_importance: u8,
-    ) -> Vec<&SelfLink> {
-        let mut links: Vec<&SelfLink> = self
+    ) -> Vec<SelfLink> {
+        let mut links: Vec<SelfLink> = self
             .atoms_for_self(entities, self_id, None)
             .into_iter()
             .filter(|l| l.importance >= min_importance)
@@ -933,7 +1077,88 @@ pub fn link_self(
         .map_err(|e| format!("write self record: {e}"))?;
     file.flush()
         .map_err(|e| format!("flush self ledger: {e}"))?;
+    crate::spaces::mirror_witness(output_dir, link.self_id, &entity.name, source)?;
+    crate::spaces::mirror_self_placement(
+        output_dir,
+        link.atom_id,
+        link.self_id,
+        link.stance,
+        link.importance,
+        link.feeling.as_deref(),
+        source,
+    )?;
     Ok(link)
+}
+
+/// Move an atom between stance regions of one self: one recorded
+/// operation in both the SELF1 archive and the D11 self space.
+/// The atom record is untouched; importance/feeling are kept.
+pub fn move_self(
+    output_dir: &Path,
+    atom_id: [u8; 16],
+    self_id: [u8; 16],
+    from: Stance,
+    to: Stance,
+    source: &str,
+) -> Result<(), String> {
+    if from == to {
+        return Err("stance move needs two different stances".into());
+    }
+    let entities = EntityLedger::load(output_dir);
+    let entity = entities
+        .get(&self_id)
+        .ok_or("self entity not found; declare it first (kind=identity)")?
+        .clone();
+    if !entity.is_identity() {
+        return Err("a self must be an identity entity (merge-protected)".into());
+    }
+    let ledger = SelfLedger::load(output_dir);
+    let current = ledger
+        .current()
+        .into_iter()
+        .find(|l| l.atom_id == atom_id && l.self_id == self_id && l.stance == from)
+        .ok_or("no current self link in the from-stance")?;
+    // Backfill the space placement for a pre-space home, then move.
+    crate::spaces::mirror_witness(output_dir, self_id, &entity.name, source)?;
+    crate::spaces::mirror_self_placement(
+        output_dir,
+        atom_id,
+        self_id,
+        from,
+        current.importance,
+        current.feeling.as_deref(),
+        source,
+    )?;
+    let path = output_dir.join(SELF_FILE);
+    let needs_magic = !path.exists() || fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true);
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("open self ledger: {e}"))?;
+    if needs_magic {
+        file.write_all(SELF_MAGIC)
+            .map_err(|e| format!("write self magic: {e}"))?;
+    }
+    let fields = [
+        hex(&atom_id),
+        hex(&self_id),
+        from.as_str().to_string(),
+        to.as_str().to_string(),
+    ];
+    let mut record = Vec::new();
+    record.push(REC_SELF_MOVE);
+    record.extend_from_slice(&now_ms().to_le_bytes());
+    record.extend_from_slice(&source_hash(source).to_le_bytes());
+    for field in &fields {
+        record.extend_from_slice(&(field.len() as u32).to_le_bytes());
+        record.extend_from_slice(field.as_bytes());
+    }
+    file.write_all(&record)
+        .map_err(|e| format!("write self move record: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("flush self ledger: {e}"))?;
+    crate::spaces::move_atom_self(output_dir, atom_id, self_id, from, to, source)
 }
 
 #[cfg(test)]

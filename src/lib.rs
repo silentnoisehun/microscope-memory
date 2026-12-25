@@ -52,6 +52,8 @@ pub mod resonance;
 pub mod sequential_thinking;
 pub mod snapshot;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod spaces;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod text_index;
 
 #[cfg(not(target_arch = "wasm32"))]

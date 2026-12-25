@@ -1034,7 +1034,16 @@ pub fn append_validity_event(
         .map_err(|e| format!("write validity event: {e}"))?;
     file.flush()
         .map_err(|e| format!("flush validity sidecar: {e}"))?;
-    Ok(())
+    drop(file);
+    // D9 space dual-write: the window becomes one shared anchor in
+    // time_space.bin, the atom one thin placement.  MAT1 unchanged.
+    crate::spaces::mirror_validity(
+        output_dir,
+        *atom_id,
+        valid_from_ms,
+        valid_until_ms,
+        "validity",
+    )
 }
 
 /// Newest validity window per atom id from the sidecar (append order

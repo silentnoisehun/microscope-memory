@@ -188,3 +188,57 @@ selfhood.
   reconfirmed. `correction-check --strict` exits non-zero while any
   remain. Internal consolidation writes that infer a contradiction
   without attribution surface the same legacy flag on recall.
+
+
+## Spaces, not atom fields (2026-12-25, later the same day)
+
+Máté's correction: the newest dimensions belong on the structure,
+not on the atom.  `src/spaces.rs` therefore holds D9/D10/D11 as
+three spaces an atom is placed in, with only a thin placement key
+per atom:
+
+- **D9 time space** (`time_space.bin`, `TSP1`): anchors/epochs
+  carrying the validity window once, shared by every atom placed
+  in them.  As-of is a slice of the space.  Atoms with no
+  placement are `unanchored` legacy — unknown time stays open,
+  no date is invented.
+- **D10 entity space** (`entity_space.bin`, `ESP1`): entity
+  nodes, declared alias edges, relation edges with provenance,
+  merge events, atom placements.  `entity-rename` is one recorded
+  edit; aliases keep resolving and placed atoms are untouched.
+  Same-name collisions still return every match.
+- **D11 self space** (`self_space.bin`, `SSP1`): witness
+  viewpoints and stance regions.  Importance is declared
+  curvature toward the witness.  Several witnesses may hold one
+  atom differently; the space stores the conflict, it does not
+  decide it.  `self-move` moves an atom between stance regions
+  in one operation; the MAT1 atom record is byte-identical.
+
+Migration and proof:
+
+- Dimension writes dual-write into the spaces.  The older
+  sidecars (`memory_atom_validity.bin`, `entities.bin`,
+  `self.bin`) remain readable archives; MAT1 is unchanged.
+- `spaces-build` migrates an existing home idempotently (a
+  second build writes nothing).  Legacy atoms without declared
+  positions stay `unanchored` / `unattributed` / `unwitnessed`.
+- `spaces-check` compares old-sidecar and space answers (D9
+  windows and as-of slices at every boundary, D10 name/alias
+  channels, D11 current placements) and reports legacy counts,
+  `legacy_unattributed` corrections, and unmarked corrected
+  surfaces.  `--strict` exits non-zero while any remain: honest
+  red, like `correction-check --strict`.
+- Frozen space measurement (same shapes as the sidecar probes):
+  as-of **40/40** through anchor slices, alias **10/10** plus a
+  one-edit rename, experienced **30/30** plus a stance move with
+  MAT1 byte-identical, and a second witness holding one atom in
+  a different stance without deciding the conflict.
+
+Honest limits: positions are still declared by the caller (no
+extraction); the MCP dimension tools still read the sidecar
+surfaces, which dual-write keeps in step, while the space files
+are the structural home and `spaces-check` names any drift.
+Self-link correction history stays in the `SELF1` archive;
+migration carries the current view into the space.  No
+LongMemEval number is claimed for the space model.  The last
+dimension's place is held; no claim of consciousness is made.

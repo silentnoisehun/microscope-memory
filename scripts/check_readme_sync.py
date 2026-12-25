@@ -82,6 +82,11 @@ def main() -> int:
         ("D11", "D11 self dimension"),
         ("BM25", "BM25 lexical channel"),
         ("docs/DIMENSIONS_D9_D10.md", "dimensions doc link"),
+        ("time_space.bin", "D9 time space file"),
+        ("entity_space.bin", "D10 entity space file"),
+        ("self_space.bin", "D11 self space file"),
+        ("spaces-build", "spaces migration CLI"),
+        ("spaces-check", "spaces comparison CLI"),
     ]:
         if marker not in readme:
             stale.append(f"missing in README: {label} ({marker})")

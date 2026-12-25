@@ -1985,7 +1985,7 @@ fn tool_self_recall(config: &Config, args: &Value) -> Result<String, String> {
     };
     let ledger = crate::memory_atom::AtomLedger::load(&output_dir.join("memory_atoms.bin"));
     let self_ledger = crate::dimensions::SelfLedger::load(output_dir);
-    let links: Vec<&crate::dimensions::SelfLink> = match min_importance {
+    let links: Vec<crate::dimensions::SelfLink> = match min_importance {
         Some(floor) => self_ledger
             .meaning_recall(&entities, entity.id, floor as u8)
             .into_iter()

@@ -1288,6 +1288,32 @@ fn semantic_search(config: &Config, query: &str, k: usize, metric: &str) {
     );
 }
 
+fn print_space_report(label: &str, report: &microscope_memory::spaces::SpaceReport) {
+    println!(
+        "  {} atoms={} anchors={} time_placements={} entity_nodes={} entity_placements={} witnesses={} self_placements={}",
+        label.cyan().bold(),
+        report.atoms,
+        report.anchors,
+        report.time_placements,
+        report.entity_nodes,
+        report.entity_placements,
+        report.witnesses,
+        report.self_placements
+    );
+    println!(
+        "  legacy unanchored={} unattributed={} unwitnessed={} legacy_unattributed_corrections={} unmarked_corrected_surfaces={} discrepancies={}",
+        report.unanchored,
+        report.unattributed,
+        report.unwitnessed,
+        report.legacy_unattributed_corrections,
+        report.unmarked_corrected_surfaces,
+        report.discrepancies.len()
+    );
+    for discrepancy in report.discrepancies.iter().take(20) {
+        println!("    DISCREPANCY: {discrepancy}");
+    }
+}
+
 fn main() {
     // Debug builds carry a large async future frame; give the thread that
     // runs `block_on` a generous stack so `cargo run` does not overflow on
@@ -6959,6 +6985,117 @@ async fn async_main() {
                         .unwrap_or_default(),
                     text
                 );
+            }
+        }
+        Cmd::SpacesBuild => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            match microscope_memory::spaces::build_spaces(output_dir) {
+                Ok(report) => print_space_report("SPACES-BUILD", &report),
+                Err(e) => {
+                    eprintln!("  {} spaces-build: {}", "ERR".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::SpacesCheck { strict } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let report = microscope_memory::spaces::check_spaces(output_dir);
+            print_space_report("SPACES-CHECK", &report);
+            if strict && !report.strict_ok() {
+                eprintln!(
+                    "  {} spaces-check strict: FAIL (legacy positions or discrepancies remain)",
+                    "ERR".red()
+                );
+                std::process::exit(1);
+            }
+        }
+        Cmd::EntityRename {
+            name,
+            new_name,
+            source,
+        } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let entities = microscope_memory::dimensions::EntityLedger::load(output_dir);
+            let matches = entities.resolve_name(&name);
+            if matches.len() != 1 {
+                eprintln!(
+                    "  {} entity '{}' resolves to {} entities; declare/disambiguate first",
+                    "ERR".red(),
+                    name,
+                    matches.len()
+                );
+                std::process::exit(1);
+            }
+            match microscope_memory::dimensions::rename_entity(
+                output_dir,
+                matches[0].id,
+                &new_name,
+                &source,
+            ) {
+                Ok(()) => println!(
+                    "  {} {} -> {} (one edit; aliases keep resolving)",
+                    "ENTITY".cyan().bold(),
+                    name,
+                    new_name
+                ),
+                Err(e) => {
+                    eprintln!("  {} entity-rename: {}", "ERR".red(), e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::SelfMove {
+            atom_id,
+            self_name,
+            from,
+            to,
+            source,
+        } => {
+            let output_dir = Path::new(&config.paths.output_dir);
+            let entities = microscope_memory::dimensions::EntityLedger::load(output_dir);
+            let matches = entities.resolve_name(&self_name);
+            if matches.len() != 1 {
+                eprintln!(
+                    "  {} self '{}' resolves to {} entities; declare/disambiguate first",
+                    "ERR".red(),
+                    self_name,
+                    matches.len()
+                );
+                std::process::exit(1);
+            }
+            let Some(atom) = parse_atom_id_hex(&atom_id) else {
+                eprintln!("  {} atom id must be 32 hex chars", "ERR".red());
+                std::process::exit(1);
+            };
+            let (Some(from), Some(to)) = (
+                microscope_memory::dimensions::Stance::parse(&from),
+                microscope_memory::dimensions::Stance::parse(&to),
+            ) else {
+                eprintln!(
+                    "  {} stance must be experienced|told|dreamed|feared|hoped|promised",
+                    "ERR".red()
+                );
+                std::process::exit(1);
+            };
+            match microscope_memory::dimensions::move_self(
+                output_dir,
+                atom,
+                matches[0].id,
+                from,
+                to,
+                &source,
+            ) {
+                Ok(()) => println!(
+                    "  {} {} {} -> {} (atom untouched)",
+                    "SELF".cyan().bold(),
+                    self_name,
+                    from.as_str(),
+                    to.as_str()
+                ),
+                Err(e) => {
+                    eprintln!("  {} self-move: {}", "ERR".red(), e);
+                    std::process::exit(1);
+                }
             }
         }
         Cmd::StoreData { pairs, importance } => {

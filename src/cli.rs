@@ -268,6 +268,40 @@ pub enum Cmd {
         #[arg(long)]
         min_importance: Option<u8>,
     },
+    /// D9/D10/D11 spaces: migrate sidecars into time/entity/self
+    /// space files (idempotent; MAT1 and sidecars unchanged).
+    SpacesBuild,
+    /// D9/D10/D11 spaces: compare old sidecar answers with space
+    /// answers and report legacy unanchored/unattributed/
+    /// unwitnessed counts.  --strict exits non-zero while any
+    /// legacy position, discrepancy, or unmarked corrected
+    /// surface remains.
+    SpacesCheck {
+        #[arg(long)]
+        strict: bool,
+    },
+    /// D10: rename an entity (one recorded edit; aliases keep
+    /// resolving, placed atoms untouched).
+    EntityRename {
+        name: String,
+        new_name: String,
+        #[arg(long, default_value = "agent")]
+        source: String,
+    },
+    /// D11 self: move an atom between stance regions of one self
+    /// (atom record untouched, importance/feeling kept).
+    SelfMove {
+        atom_id: String,
+        self_name: String,
+        /// experienced|told|dreamed|feared|hoped|promised
+        #[arg(long)]
+        from: String,
+        /// experienced|told|dreamed|feared|hoped|promised
+        #[arg(long)]
+        to: String,
+        #[arg(long, default_value = "agent")]
+        source: String,
+    },
     /// Stamp the reverie provenance bit on index blocks and append-log
     /// entries that are already dream content (marker-tagged), so the
     /// bit-based read filters apply to indexes built before the bit

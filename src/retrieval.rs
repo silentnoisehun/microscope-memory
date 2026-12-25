@@ -385,6 +385,23 @@ where
         return items;
     }
     let pool_len = reflections_cap_pool(k).min(items.len());
+    // Diagnostic pool dump (`MICROSCOPE_POOL_DUMP=1`, stderr only, no
+    // behaviour change): the ordered operational pool P(k) before the
+    // cap, so a target's true rank beyond k is measurable at the
+    // operational k instead of by recalling at k=50, which widens the
+    // pool to 500 and shrinks the cap quota (certXiv v6, Section 3.5
+    // caveat). One line per pool item: rank, reflections flag, distance.
+    if std::env::var("MICROSCOPE_POOL_DUMP").ok().as_deref() == Some("1") {
+        eprintln!("pool-dump k={k} cap={cap} pool={pool_len}");
+        for (rank, item) in items.iter().take(pool_len).enumerate() {
+            eprintln!(
+                "pool-dump rank={} reflections={} distance={:.6}",
+                rank + 1,
+                is_reflections(item) as u8,
+                get_distance(item)
+            );
+        }
+    }
     let mut items = items;
     let tail: Vec<T> = items.split_off(pool_len);
     let pool = items;
@@ -1152,7 +1169,13 @@ pub fn rank_candidates(
                 .then_with(|| a.id.cmp(&b.id))
         });
         let deduped = deduplicate_ranked_hits(out);
-        return annotate_history(apply_reflections_cap(deduped, query, 10), &atom_ledger);
+        // No internal cap here (2026-12-25, certXiv v6 open defect):
+        // the shared ranker used to cap at fixed k=10 and reassign
+        // slot-ladder distances, so surface boosts then acted on
+        // ladder distances instead of the items' own. The cap now
+        // runs exactly once, as the last selection step on each
+        // surface (CLI/MCP/bridge) at the true k, after every boost.
+        return annotate_history(deduped, &atom_ledger);
     }
     let relevance_query = crate::relevance::RelevanceQuery::new(query);
     let idf_weights = if sweep_f32("MICROSCOPE_IDF", 1.0) != 0.0 {
@@ -1707,14 +1730,18 @@ pub fn rank_candidates(
     if should_abstain(query, &deduped, best_similarity, max_lex) {
         return Vec::new();
     }
-    // Final selection: cap reflections self-echo in the returned
-    // top-10, selecting from a widened pool so overflow reflections
-    // are swapped for non-reflections hits ranked outside the old
-    // window. Runs after every demotion/collapse above, so none of
-    // them can bring reflections back over the cap. Surfaces that
-    // boost and re-sort afterwards (CLI/MCP/bridge) re-apply the cap
-    // with their real k as their own last step.
-    annotate_history(apply_reflections_cap(deduped, query, 10), &atom_ledger)
+    // No internal cap here (2026-12-25, certXiv v6 open defect): the
+    // shared ranker used to cap at fixed k=10 and reassign slot-ladder
+    // distances, so CLI/MCP surface boosts (predict/pattern, temporal,
+    // spreading activation) acted on ladder distances inherited from
+    // that internal selection, not on the items' own RRF distances,
+    // and the cap then ran a second time at the surface. The cap now
+    // runs exactly once — as the last selection step on each surface
+    // (CLI/MCP/bridge) at the true k, after deduplication and every
+    // boost — selecting from the widened pool so overflow reflections
+    // are swapped for non-reflections hits ranked outside the window.
+    // Distances leaving this function are the items' own.
+    annotate_history(deduped, &atom_ledger)
 }
 
 /// Append the correction-history note to any hit that replaced an
@@ -2402,8 +2429,8 @@ pub fn apply_update_temporal_promotion(hits: &mut [RankedHit], query: &str) {
     // capping inside that window cannot swap overflow reflections for
     // non-reflections hits ranked outside it (live diagnosis
     // 2026-12-20). It runs as the final selection instead — see
-    // `apply_reflections_cap` at the end of `rank_candidates` and the
-    // surface-level re-application after caller boosts.
+    // the single surface-level application after caller boosts
+    // (the shared ranker no longer caps internally).
 }
 
 /// Abstention gate (2026-12-12 held-out diagnosis: 0/3 — a question
@@ -2547,9 +2574,21 @@ pub fn rank_candidate(
         importance,
     );
     let boosted = crate::relevance::apply_boost(base, emotional_boost);
+    // Re-anchored hybrid distance (2026-12-25, certXiv v6 open defect):
+    // the old `base - gain * cosine` crossed zero at an arbitrary
+    // cancellation point, where every multiplicative prior (access,
+    // layer) had exactly zero effect and none could reorder across the
+    // sign barrier. `base + gain * (1 - cosine)` is the same ranking
+    // shifted by the constant `gain` — pre-boost order is unchanged,
+    // a missing cosine counts as cosine 0 so the shift stays uniform —
+    // but the distance is now non-negative (base >= 0, gain >= 0,
+    // cosine clamped to [-1, 1]), so multiplicative priors act with
+    // their full relative strength everywhere instead of vanishing
+    // near the old zero crossing.
+    let gain = search.semantic_rank_gain.clamp(0.0, 8.0);
     match semantic_similarity {
-        Some(similarity) => boosted - similarity * search.semantic_rank_gain.clamp(0.0, 8.0),
-        None => boosted,
+        Some(similarity) => boosted + gain * (1.0 - similarity.clamp(-1.0, 1.0)),
+        None => boosted + gain,
     }
 }
 
@@ -3850,6 +3889,52 @@ mod tests {
         assert!(!is_source_recall_query("What is my favourite dessert?"));
         assert!(!is_source_recall_query("Hol lakik Máté?"));
         assert!(!is_source_recall_query("you are kind"));
+    }
+
+    #[test]
+    fn hybrid_distance_is_nonnegative_and_boosts_act_at_old_zero_crossing() {
+        // certXiv v6 open defect (b): base - gain*cosine crossed zero
+        // where multiplicative priors vanished. The re-anchored
+        // base + gain*(1-cosine) keeps pre-boost order (uniform shift)
+        // and stays non-negative, so access/layer priors act everywhere.
+        let cfg = search(1.5);
+        for lex in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            for cos in [-1.0f32, -0.5, 0.0, 0.5, 0.9, 1.0] {
+                let d = rank_candidate(&cfg, lex, 0.1, 5, Some(cos), 0.0);
+                assert!(d >= 0.0, "lex={lex} cos={cos} d={d}");
+            }
+            // Missing cosine counts as cosine 0: same uniform shift.
+            let none = rank_candidate(&cfg, lex, 0.1, 5, None, 0.0);
+            let zero = rank_candidate(&cfg, lex, 0.1, 5, Some(0.0), 0.0);
+            assert_eq!(none, zero);
+        }
+        // At the old zero crossing the access boost now moves the hit.
+        let d = rank_candidate(&cfg, 0.5, 0.1, 5, Some(0.5), 0.0);
+        assert!(crate::relevance::apply_access_boost(d, 5, 0.10) < d);
+        assert!(crate::relevance::apply_layer_weight(d, crate::layer_to_id("identity")) < d);
+    }
+
+    #[test]
+    fn single_final_cap_boosts_act_on_true_distances() {
+        // certXiv v6 open defect (a): with no internal k=10 cap, a
+        // surface boost acts on the item's own distance and the one
+        // final cap still bounds reflections at exactly 2 in top-10.
+        let mut items: Vec<(f32, usize, bool)> = (0..100)
+            .map(|i| (0.70 + i as f32 * 0.001, i, i < 30))
+            .collect();
+        for x in &mut items {
+            if x.1 == 25 || x.1 == 35 {
+                x.0 = crate::relevance::apply_boost(x.0, 0.20);
+            }
+        }
+        items.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let capped = cap_reflections_with(items, 10, 2, |x| x.2, |x| x.0, |x, d| x.0 = d);
+        assert_eq!(capped[..10].iter().filter(|x| x.2).count(), 2);
+        // Equal boosts: the originally better-ranked item 25 stays
+        // ahead of 35 (the double-cap ladder inverted this pair).
+        let r25 = capped.iter().position(|x| x.1 == 25).unwrap();
+        let r35 = capped.iter().position(|x| x.1 == 35).unwrap();
+        assert!(r25 < r35, "r25={r25} r35={r35}");
     }
 
     #[test]

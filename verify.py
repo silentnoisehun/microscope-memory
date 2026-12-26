@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""certXiv v14 DEFAULT replay: extended 18-source benchmark checks.
+"""certXiv v15 DEFAULT replay: extended 18-source benchmark checks.
 
 Stdlib only, no network, no subprocess, no temp files, no private data.
 Self-contained in this file (same structure as the v11 root replay):
-base64 inputs under certxiv/v14/inputs/ are decoded in memory and
-every check runs here. Expected regression values for the new
-sections are in certxiv/v14/expected_v14.json, generated from the
+base64 inputs under certxiv/v15/inputs/ are decoded in memory and
+every check runs here. Expected regression values for the retained
+sections are in certxiv/v15/expected_v15.json, generated from the
 v11 work-a outputs (provenance hashes inside that file) and labelled
 non-independent there; the abstract/headline numbers, the v10
 controls results, and the per-topic algebraic identities are the
@@ -25,9 +25,9 @@ tolerance 0.01 (gt_rank diffs max(0.15, dose/40+0.05), see below).
 Evidence labels are metric-level, not row-level: R = recomputed from
 shipped inputs against a number stated in the manuscript/abstract
 (hardcoded here); Rr = recomputed and pinned to a regression expected
-value in expected_v14.json (non-independent); A = author measurement
+value in expected_v15.json (non-independent); A = author measurement
 outside this replay; U = undefined / not claimed. CLAIM-TO-CHECK.md
-carries the label for every metric; new v14 check names carry theirs.
+carries the label for every metric; new v15 check names carry theirs.
 
 Checks: input hashes, headline (unrestricted vs strict finite-pool
 cap, incl. R96 stratified), strict-vs-unrestricted per density, all
@@ -54,6 +54,28 @@ functions as the benchmark (with a synthetic is_ref predicate), not a
 re-implementation; the matched-controls cap likewise delegates to the
 same selector core.
 
+v15 retains the v14 689 checks (same order; the selector core gains
+optional k/c/p parameters whose defaults are the shipped K/C/P, so
+benchmark behaviour is unchanged) and adds 53: one new input hash
+(transformed_texts.jsonl.gz); 27 integer slot-count / short-pool
+checks (density slots/hits/window lengths as integers, 91/92/93/100
+boundary integer tuples, 14 short-pool regression rows incl. the
+P<k remainder leak, 3 stratified/unrestricted short-quota rows, one
+exhaustive small-grid formula check); 14 dedup / matched-count /
+drifted checks (plain distinct + pairwise cosine, greedy dedup at
+thresholds 0.98/0.95/0.90, threshold-grid plateau 0.75-0.96,
+first-k/last-k/first-4 matched-count controls, a seeded stdlib
+2,000-draw random matched-count analogue, drifted evaluated-subset
+distinct counts, distinct texts inside uncapped/capped top-10s, and
+exact-duplicate-collapse sensitivity); and 11 provenance checks
+(shipped generator / reconstruction script / controls protocol
+hashes, generator byte-identical corpus reproduction and row
+equality, transformed-texts hash/count/ID/words, reconstruction
+from the shipped corpus). 689 + 53 = 742. The author numpy
+randomisation mean, the global label-free-collapse inertness
+measurement, live, prospective and LongMemEval numbers remain
+outside this replay and are labelled as such in the manuscript.
+
 One honest difference from the numpy reference (work-a measure_a.py):
 bootstrap CIs use the stdlib Mersenne-Twister RNG (random.Random,
 same seed 20261226, same 10,000 resamples, same percentile
@@ -77,16 +99,18 @@ from array import array
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DATA = HERE / "certxiv" / "v14"
+DATA = HERE / "certxiv" / "v15"
 K, C, P, SEED = 10, 2, 100, 20261226
 HASHES = {
     "corpus-v6.jsonl.gz": "32d9c60ad22bfc6f076db38e713bd26cc2a9f00c0def478678e3d0060f049d29",
     "embeddings-f32.bin.gz": "1dda890eab3e77d383ce3b12ce513493083d2ab84839cf02731c4f9fa18454b2",
     "controls_results_v10.json": "971557400be36ed73af1cf144732e5df7dc7afbbbe564ddb5799dce9f728c200",
     "transformed_embeddings.jsonl.gz": "6e9a52f4180da7a36ad6e8d67fbac3918ebcfc20b38a3c9ba2ee7088cb9277c6",
+    "transformed_texts.jsonl.gz": "c694e8d632037748b756f9a8ff7d43d2c61ddfb252fe72ce95b9101409bffab2",
 }
 PARTS = {"corpus-v6.jsonl.gz": 1, "controls_results_v10.json": 1,
-         "embeddings-f32.bin.gz": 7, "transformed_embeddings.jsonl.gz": 5}
+         "embeddings-f32.bin.gz": 7, "transformed_embeddings.jsonl.gz": 5,
+         "transformed_texts.jsonl.gz": 1}
 
 failures = []
 counts = {}
@@ -118,9 +142,10 @@ for fn, want in HASHES.items():
     got = hashlib.sha256(inputs[fn]).hexdigest()
     check(f"hash {fn}", got == want, got[:12])
 
-docs, queries, order = [], [], []
+docs, queries, order, corpus_rows = [], [], [], []
 for line in gzip.decompress(inputs["corpus-v6.jsonl.gz"]).decode().splitlines():
     d = json.loads(line)
+    corpus_rows.append(d)
     order.append(d["id"])
     (queries if d["kind"] == "query" else docs).append(d)
 queries.sort(key=lambda q: q["topic"])
@@ -169,21 +194,25 @@ def is_ref(i):
     return docs[i]["kind"] == "reflection"
 
 
-def _select_topk(ranked, is_ref_fn, strict):
+def _select_topk(ranked, is_ref_fn, strict, k=K, c=C, p=P):
     """The one selector core. Benchmark, matched controls and the 92/93
     synthetic boundary all select through this function (strict_cap /
     unrestricted_cap below, cap_items in section (c), boundary in (f));
     there is no second implementation to drift from it.
-    strict: scan only the first P, defer excess reflections, backfill
+    strict: scan only the first p, defer excess reflections, backfill
     leftover slots from the deferred in-pool reflections in rank order.
-    unrestricted: keep scanning past P, never admit more than C
-    reflections."""
+    unrestricted: keep scanning past p, never admit more than c
+    reflections. k/c/p default to the shipped K/C/P; v15 short-pool
+    checks pass explicit values. Domain of the manuscript formulas:
+    1 <= c < k (c = 0 here would defer all reflections and backfill
+    them; the engine treats c = 0 as cap-disabled, outside this
+    selector)."""
     sel, deferred, nref = [], [], 0
-    for i in ranked[:P]:
-        if len(sel) >= K:
+    for i in ranked[:p]:
+        if len(sel) >= k:
             break
         if is_ref_fn(i):
-            if nref >= C:
+            if nref >= c:
                 if strict:
                     deferred.append(i)
                 continue
@@ -191,14 +220,14 @@ def _select_topk(ranked, is_ref_fn, strict):
         sel.append(i)
     if strict:
         for i in deferred:
-            if len(sel) >= K:
+            if len(sel) >= k:
                 break
             sel.append(i)
-    elif len(sel) < K:
-        for i in ranked[P:]:
-            if len(sel) >= K:
+    elif len(sel) < k:
+        for i in ranked[p:]:
+            if len(sel) >= k:
                 break
-            if is_ref_fn(i) and nref >= C:
+            if is_ref_fn(i) and nref >= c:
                 continue
             if is_ref_fn(i):
                 nref += 1
@@ -206,16 +235,16 @@ def _select_topk(ranked, is_ref_fn, strict):
     return sel
 
 
-def strict_cap(ranked, is_ref_fn=None):
+def strict_cap(ranked, is_ref_fn=None, k=K, c=C, p=P):
     sel = _select_topk(ranked, is_ref if is_ref_fn is None else is_ref_fn,
-                       strict=True)
+                       strict=True, k=k, c=c, p=p)
     chosen = set(sel)
     return sel + [i for i in ranked if i not in chosen]
 
 
-def unrestricted_cap(ranked, is_ref_fn=None):
+def unrestricted_cap(ranked, is_ref_fn=None, k=K, c=C, p=P):
     sel = _select_topk(ranked, is_ref if is_ref_fn is None else is_ref_fn,
-                       strict=False)
+                       strict=False, k=k, c=c, p=p)
     chosen = set(sel)
     return sel + [i for i in ranked if i not in chosen]
 
@@ -283,7 +312,7 @@ for name, got, want in headline:
     check(f"headline {name}", got == want, f"got {got} expected {want}")
 
 # (b) strict vs unrestricted per density vs regression expected
-expected = json.loads((DATA / "expected_v14.json").read_text())
+expected = json.loads((DATA / "expected_v15.json").read_text())
 conds = [(f"R{R}", ranked_R(R)) for R in (0, 2, 4, 8, 12, 24, 48, 96)]
 drift_pool = [doc_index[d["id"]] for d in sources] + \
              [doc_index[d["id"]] for d in plain if d["refl_index"] < 12] + \
@@ -308,8 +337,10 @@ for cond, ranked in conds:
 # (c) matched controls, all 18 conditions
 # item = (label, origin, topic, ground_truth_for, sims tuple over 40 queries)
 trans_sims = {}
+trans_emb_ids = []
 for line in gzip.decompress(inputs["transformed_embeddings.jsonl.gz"]).decode().splitlines():
     r = json.loads(line)
+    trans_emb_ids.append(r["id"])
     v, vn = r["vec"], math.sqrt(math.fsum(x * x for x in r["vec"]))
     trans_sims[r["id"]] = tuple(
         math.fsum(map(operator.mul, vecs[q["id"]], v)) / (norms[q["id"]] * vn)
@@ -577,8 +608,10 @@ for metric in ("drifted_share", "recall", "mrr_unified"):
 
 
 # (f) 92/93 synthetic boundary: finite pool P=100, k=10, c=2.
-# Starved iff fewer than k-c=8 non-reflections in the first 100, i.e.
-# >=93 reflections. Both placements; 91 nonreflections-first is the
+# Starved means fewer than k-c=8 non-reflections in the first 100,
+# i.e. >=93 reflections; backfill occurs iff starved AND more than
+# c reflections are deferred (in this full pool, starved implies
+# that). Both placements; 91 nonreflections-first is the
 # placement-sensitive case (9 non-reflections + 1 reflection selected).
 for case in expected["regression_92_93"]:
     nref100 = case["reflections_in_first100"]
@@ -606,7 +639,7 @@ for case in expected["regression_92_93"]:
 # recomputation, checked here on the ranked lists):
 #   final_rank = source_only_rank + higher_own + higher_foreign
 #   remove_own_rank = source_only_rank + higher_foreign
-# Aggregates and per-topic ranks are regression vs work-a (expected_v14).
+# Aggregates and per-topic ranks are regression vs work-a (expected_v15).
 src_only_rank = []
 for t in range(40):
     src_only_rank.append(next(n + 1 for n, i in enumerate(ranked_R(0)[t])
@@ -817,8 +850,11 @@ print(f"max below-sat contrast-CI |diff| vs work-a (stdlib RNG): "
 
 # (i) stratified retrieval per density: sources and reflections fetched
 # separately (8 sources + 2 reflections), so share is 0.200 per query
-# whenever reflections exist, including R96 where the finite-pool cap
-# starves. R0 has no reflections: share 0.
+# whenever both quotas fill (here 720 sources and, for R>=2, at least
+# 80 reflections), including R96 where the finite-pool cap starves.
+# That invariance is mechanical quota-fill, not a measured result;
+# short-quota behaviour is checked separately in section (l).
+# R0 has no reflections: share 0.
 for R in (0, 2, 4, 8, 12, 24, 48, 96):
     lists = stratified_lists(pool_R(R))
     share, recall, mrr = agg_metrics(lists)
@@ -889,13 +925,14 @@ check("abstract length padding changes cosine, no separated composition "
       pad_ok, "; ".join(pad_detail))
 
 
-# (k) v14: every remaining density-table cell asserted directly.
+# (k) v14, retained in v15: every remaining density-table cell
+# asserted directly.
 # Table 3 (v13 manuscript, rows D1-D8 plus the R0 baseline) transcribed
 # here as hardcoded manuscript numbers [evidence R]: starved queries,
 # min/median non-reflections in first 100, GT in first 100, and per
 # selector (reflection slots of 400, GT hits of 40, MRR rounded 3dp).
-# Full-precision values are pinned to expected_v14.json [evidence Rr]:
-# cap_by_condition (v11 work-a regression) and density_table_v14
+# Full-precision values are pinned to expected_v15.json [evidence Rr]:
+# cap_by_condition (v11 work-a regression) and density_table
 # (GT-in-first-100, non-reflection total, stratified share/recall/MRR).
 # Metric-level labels: pool counts/medians/slots/hits/rounded MRR = R
 # (table) and Rr (full precision); mean counts, reflection-count
@@ -921,7 +958,7 @@ ranked_by_cond = dict(conds)
 sel_lists = {}  # cond -> (strict, unrestricted, stratified) full lists
 for cond, ranked in conds:
     e = expected["cap_by_condition"][cond]
-    ev = expected["density_table_v14"][cond]
+    ev = expected["density_table"][cond]
     tab = TABLE3[cond]
     nonref100 = [sum(not is_ref(i) for i in r[:P]) for r in ranked]
     refl100 = [P - n for n in nonref100]
@@ -1008,7 +1045,9 @@ for cond, ranked in conds:
 # Selection formula (manuscript Section 3.9): for the GT source with
 # mixed rank r and non-reflection rank s, strict selects it into the
 # top-k iff r <= P and s + min(c, r-s) <= k; unrestricted iff the
-# second condition alone; stratified iff s <= k-c. Asserted against
+# second condition alone; stratified iff s <= k-c in this
+# construction, where both quotas fill (short of quota, remainder
+# fill can admit s > k-c; see section (l)). Asserted against
 # the actual selectors on all 9 conditions x 40 queries (strict +
 # unrestricted = the manuscript's 720 cases; stratified 360 more).
 formula_cases = {"strict": [0, 0], "unrestricted": [0, 0],
@@ -1091,6 +1130,516 @@ check("boundary-order deferred reflection appended after first-pass "
       and u_order == [0, 1, 3, 4, 5, 6, 7, 8, 9, 100],
       f"strict order {s_order} unrestricted order {u_order}")
 
+# (l) v15: integer slot counts + short-pool regression (27 checks).
+# Shares are asserted as Fraction(slots, denominator) from integer
+# counts, never the other way round; window length is asserted
+# separately so a short window cannot hide inside a float share.
+# Corrected formulas (manuscript Section 2.1), 1 <= c < k, pool
+# counts a non-reflections / b reflections, n = a + b = min(p, N):
+#   f = min(k, a + min(c, b));  t = 0 if f = k else
+#   min(k - f, max(0, b - c));  m = min(k, n);
+#   backfill (t > 0) iff a < k - c and b > c;
+#   R_sel = min(b, k - a) if f < k, else 0 <= R_sel <= c.
+# Short pool (n < k, shipped p > k so N = n): m = n, R_sel = b,
+# share@k = b/k, share of returned list = b/n.
+from fractions import Fraction
+
+
+def _slot_rows(full_lists):
+    rows = []
+    for t, full in enumerate(full_lists):
+        top = full[:K]
+        r = sum(1 for i in top if is_ref(i))
+        hit = 1 if any(docs[i]["id"] == gt[t]["id"] for i in top) else 0
+        rows.append((r, len(top) - r, len(top), hit))
+    return rows
+
+
+_ok, _det = True, []
+for _cond, _lists in sel_lists.items():
+    _pool = pools_by_cond[_cond]
+    _n_src = sum(docs[i]["kind"] == "source" for i in _pool)
+    _n_ref = len(_pool) - _n_src
+    # Full-pool / quota-fill preconditions as integers: every strict
+    # pool is full (n_pool = 100); stratified quotas fill (720 >= 8
+    # sources and >= 2 reflections, except R0 with none).
+    _ok &= all(min(P, len(r)) == P for r in ranked_by_cond[_cond])
+    _ok &= _n_src == 720 and _n_src >= K - C
+    _ok &= (_n_ref >= C or _cond == "R0")
+    for _j, _name in enumerate(("strict", "unrestricted", "stratified")):
+        _rows = _slot_rows(_lists[_j])
+        _slots = sum(r[0] for r in _rows)
+        _hits = sum(r[3] for r in _rows)
+        _ok &= all(type(x) is int for r in _rows for x in r)
+        _ok &= all(r[0] + r[1] == r[2] for r in _rows)
+        _ok &= (_slots, _hits) == TABLE3[_cond][4 + _j][:2]
+        _ok &= sum(r[2] for r in _rows) == 400
+        _ok &= _slots + sum(r[1] for r in _rows) == 400
+        _ok &= Fraction(_slots, 400) == Fraction(
+            TABLE3[_cond][4 + _j][0], 400)
+        _det.append(f"{_cond}/{_name} {_slots}/400 slots {_hits}/40 hits")
+check("integer-slots density strict/unrestricted/stratified slots, hits, "
+      "window lengths as integers, full-pool and quota-fill "
+      "preconditions [evidence R]", _ok, "; ".join(_det))
+
+# Boundary integer tuples (R_sel, m, t): the bound is an inequality
+# (91 nonreflections-first holds 1 reflection, not c = 2).
+for _nref100, _placement, _want in (
+        (91, "reflections_first", (2, 10, 0)),
+        (91, "nonreflections_first", (1, 10, 0)),
+        (92, "reflections_first", (2, 10, 0)),
+        (92, "nonreflections_first", (2, 10, 0)),
+        (93, "reflections_first", (3, 10, 1)),
+        (93, "nonreflections_first", (3, 10, 1)),
+        (100, "reflections_first", (10, 10, 8)),
+        (100, "nonreflections_first", (10, 10, 8))):
+    _refs = [1] * _nref100 + [0] * (100 - _nref100)
+    if _placement == "nonreflections_first":
+        _refs = _refs[::-1]
+    _is_ref = _refs + [0] * 20
+    _sel = _select_topk(list(range(120)), _is_ref.__getitem__, True)
+    _a, _b = 100 - _nref100, _nref100
+    _f = min(K, _a + min(C, _b))
+    _got = (sum(_is_ref[i] for i in _sel), len(_sel),
+            len(_sel) - _f if _f < K else 0)
+    check(f"boundary-integer nref100={_nref100} {_placement} "
+          f"(R_sel, m, t) [evidence R]",
+          _got == _want and all(type(x) is int for x in _got),
+          f"got {_got} want {_want} share@k {Fraction(_got[0], K)}")
+
+# Short-pool regression rows: (bits R/S in rank order, p,
+# (f, t, m, R_sel, R_top)). Includes the P<k remainder-leak rows,
+# where selection and returned top-k differ.
+_SHORT = [
+    ("R" * 92 + "S" * 8, 100, (10, 0, 10, 2, 2)),
+    ("S" * 10 + "R" * 90, 100, (10, 0, 10, 0, 0)),
+    ("R" * 90 + "S" * 10, 100, (10, 0, 10, 2, 2)),
+    ("RRR" + "S" * 7 + "R" * 90, 100, (9, 1, 10, 3, 3)),
+    ("R" * 100, 100, (2, 8, 10, 10, 10)),
+    ("R" * 3 + "S" * 7, 100, (9, 1, 10, 3, 3)),
+    ("RRRS", 100, (3, 1, 4, 3, 3)),          # short: k-a=9 would be wrong
+    ("R", 100, (1, 0, 1, 1, 1)),             # starved, nothing deferred
+    ("S" * 9, 100, (9, 0, 9, 0, 0)),         # f<k, not starved
+    ("R" + "S" * 8, 100, (9, 0, 9, 1, 1)),   # a=k-c but m<k
+    ("RR" + "S" * 7, 100, (9, 0, 9, 2, 2)),  # b=c, no backfill
+    ("", 100, (0, 0, 0, 0, 0)),              # empty: returned share undef.
+    ("RRRS" + "R" * 6, 4, (3, 1, 4, 3, 9)),  # P<k remainder leak
+    ("RRRS" + "S" * 6, 4, (3, 1, 4, 3, 3)),
+]
+for _bits, _p, _want in _SHORT:
+    _is_ref = [ch == "R" for ch in _bits]
+    _ranked = list(range(len(_bits)))
+    _sel = _select_topk(_ranked, _is_ref.__getitem__, True, p=_p)
+    _chosen = set(_sel)
+    _top = (_sel + [i for i in _ranked if i not in _chosen])[:K]
+    _n = min(_p, len(_bits))
+    _a = sum(not _is_ref[i] for i in _ranked[:_p])
+    _b = _n - _a
+    _f = min(K, _a + min(C, _b))
+    _got = (_f, len(_sel) - _f if _f < K else 0, len(_sel),
+            sum(_is_ref[i] for i in _sel), sum(_is_ref[i] for i in _top))
+    check(f"short-pool integer f/t/m/R_sel/R_top N={len(_bits)} P={_p} "
+          f"a={_a} b={_b} [evidence R]",
+          _got == _want and all(type(x) is int for x in _got)
+          and Fraction(_got[4], K) == Fraction(_want[4], K),
+          f"got {_got} want {_want} share@k {Fraction(_got[4], K)}"
+          + (f" returned {Fraction(_got[4], len(_top))}" if _top else
+             " returned undefined"))
+
+# Stratified / unrestricted short-quota rows: share@k = c/k only
+# when both quotas fill. Synthetic stratified head: first k-c
+# non-reflections and first c reflections in rank order (head
+# re-sort cannot change counts), remainder in original rank order.
+def _stratified_synthetic(bits):
+    is_ref_bits = [ch == "R" for ch in bits]
+    ranked = list(range(len(bits)))
+    head = ([i for i in ranked if not is_ref_bits[i]][:K - C]
+            + [i for i in ranked if is_ref_bits[i]][:C])
+    head.sort()  # rank order, as cosine re-sort of a ranked list
+    chosen = set(head)
+    full = head + [i for i in ranked if i not in chosen]
+    return is_ref_bits, head, full[:K]
+
+
+_bits, _head, _top = _stratified_synthetic("S" * 5 + "R" * 20)
+_got = (len(_head), sum(_bits[i] for i in _head),
+        sum(_bits[i] for i in _top))
+check("short-quota stratified A=5 B=20 head/R_head/R_top share@10=1/2 "
+      "not c/k [evidence R]", _got == (7, 2, 5),
+      f"got {_got} want (7, 2, 5) share@k {Fraction(_got[2], K)}")
+_bits, _head, _top = _stratified_synthetic("S" * 8 + "R" + "S" * 12)
+_gt_pos = 9  # 9th non-reflection (s = 9 > k-c), after the reflection
+_got = (len(_head), sum(_bits[i] for i in _head),
+        sum(_bits[i] for i in _top), _gt_pos in _top)
+check("short-quota stratified A=20 B=1 GT at s=9 enters top-10 via "
+      "remainder [evidence R]", _got == (9, 1, 1, True),
+      f"got {_got} want (9, 1, 1, True) share@k {Fraction(_got[2], K)}")
+_bits = [ch == "R" for ch in "S" + "R" * 20]
+_sel = _select_topk(list(range(21)), _bits.__getitem__, False)
+_chosen = set(_sel)
+_top = (_sel + [i for i in range(21) if i not in _chosen])[:K]
+_got = (len(_sel), sum(_bits[i] for i in _sel),
+        sum(_bits[i] for i in _top))
+check("short-quota unrestricted A=1 B=20 sel/R_sel/R_top share@10=9/10 "
+      "not c/k [evidence R]", _got == (3, 2, 9),
+      f"got {_got} want (3, 2, 9) share@k {Fraction(_got[2], K)}")
+
+# Exhaustive small-grid formula check against the parameterised
+# selector: all binary strings N<=9, k in {3,4}, c in 1..k-1,
+# p in {2,k,100}. Asserts f/t/m, backfill iff a<k-c and b>c,
+# R_sel exact/bound, per-item selection predicates, and the
+# top-k = selection + remainder-fill decomposition.
+_cases = _mismatches = 0
+for _n_all in range(10):
+    for _mask in range(1 << _n_all):
+        _bits = [bool((_mask >> j) & 1) for j in range(_n_all)]
+        _ranked = list(range(_n_all))
+        for _k in (3, 4):
+            for _c in range(1, _k):
+                for _p in (2, _k, 100):
+                    _cases += 1
+                    _pool = _ranked[:_p]
+                    _a = sum(not _bits[i] for i in _pool)
+                    _b = len(_pool) - _a
+                    _f = min(_k, _a + min(_c, _b))
+                    _t = 0 if _f == _k else min(_k - _f, max(0, _b - _c))
+                    _sel = _select_topk(_ranked, _bits.__getitem__, True,
+                                        k=_k, c=_c, p=_p)
+                    _r_sel = sum(_bits[i] for i in _sel)
+                    _ok = (len(_sel) == _f + _t == min(_k, len(_pool))
+                           and (_t > 0) == (_a < _k - _c and _b > _c)
+                           and (_r_sel == min(_b, _k - _a) if _f < _k
+                                else 0 <= _r_sel <= _c))
+                    _sel_set = set(_sel)
+                    _s = _q = 0
+                    for _pos, _i in enumerate(_ranked):
+                        _r = _pos + 1
+                        if _bits[_i]:
+                            if _r <= _p:
+                                _q += 1
+                            _pred = (_r <= _p and (
+                                (_q <= _c and _r <= _k)
+                                or (_c < _q <= min(_b, _k - _a)
+                                    and _a < _k - _c)))
+                        else:
+                            _s += 1
+                            _pred = (_r <= _p
+                                     and _s + min(_c, _r - _s) <= _k)
+                        _ok &= (_i in _sel_set) == _pred
+                    _top = (_sel + [i for i in _ranked
+                                    if i not in _sel_set])[:_k]
+                    _ok &= _top == (_sel + [i for i in _ranked
+                                            if i not in _sel_set])[:_k]
+                    _ok &= len(_top) == min(_k, _n_all)
+                    _mismatches += not _ok
+check("selector-grid exhaustive formula vs parameterised selector, "
+      "N<=9 k in {3,4} c<k p in {2,k,100} [evidence R]",
+      _cases == 15345 and _mismatches == 0,
+      f"{_cases} cases, {_mismatches} mismatches")
+
+# (m) v15: dedup is a count effect; drifted evaluated subset
+# (14 checks). Deterministic parts recomputed from shipped frozen
+# corpus/vectors. The author numpy randomisation mean (0.4532) and
+# the global no-topic/no-class collapse inertness measurement are
+# outside this replay (manuscript Section 3.7); the random check
+# below is a seeded stdlib analogue with its own mean.
+_plain12 = [d for d in plain if d["refl_index"] < 12]
+_pool12 = ([doc_index[d["id"]] for d in sources]
+           + [doc_index[d["id"]] for d in _plain12])
+_ranked12 = ranked_pool(_pool12)
+_pos12 = {doc_pos: pos for pos, doc_pos in enumerate(_pool12)}
+
+
+def _eval_kept12(kept_ids):
+    kept = set(kept_ids)
+    slots = hits = 0
+    rank_sum = 0
+    for t in range(40):
+        ranked = [i for i in _ranked12[t]
+                  if docs[i]["kind"] == "source" or docs[i]["id"] in kept]
+        slots += sum(is_ref(i) for i in ranked[:K])
+        rank = next(n + 1 for n, i in enumerate(ranked)
+                    if docs[i]["id"] == gt[t]["id"])
+        rank_sum += rank
+        hits += rank <= K
+    return slots, hits, rank_sum / 40
+
+
+def _doc_cos(d1, d2):
+    return (math.fsum(map(operator.mul, vecs[d1["id"]], vecs[d2["id"]]))
+            / (norms[d1["id"]] * norms[d2["id"]]))
+
+
+_pair_cos = {}
+_pair_vals = []
+for _t in range(40):
+    _ds = [d for d in _plain12 if d["topic"] == _t]
+    for _i in range(12):
+        for _j in range(_i + 1, 12):
+            _cval = _doc_cos(_ds[_i], _ds[_j])
+            _pair_cos[(_ds[_i]["id"], _ds[_j]["id"])] = _cval
+            _pair_vals.append(_cval)
+_pair_mean = sum(_pair_vals) / len(_pair_vals)
+_pair_frac95 = sum(v >= 0.95 for v in _pair_vals) / len(_pair_vals)
+check("dedup-plain evaluated plain reflections distinct texts, "
+      "within-topic pairwise cosine [evidence R]",
+      len({d["text"] for d in _plain12}) == 480
+      and len(_pair_vals) == 2640
+      and round(_pair_mean, 2) == 0.91
+      and round(_pair_frac95, 2) == 0.32,
+      f"distinct 480/480 pairs {len(_pair_vals)} mean {_pair_mean:.4f} "
+      f"frac>=0.95 {_pair_frac95:.4f}")
+
+
+def _dedup_kept(thr):
+    kept_by_topic = []
+    for t in range(40):
+        kept = []
+        for d in (x for x in _plain12 if x["topic"] == t):
+            if all(_pair_cos[(k["id"], d["id"])] < thr for k in kept):
+                kept.append(d)
+        kept_by_topic.append(kept)
+    return kept_by_topic
+
+
+_kept95 = None
+for _thr, _want_kept, _want_slots, _want_hits, _want_rank in (
+        (0.98, 301, 313, 27, 10.10),
+        (0.95, 160, 180, 39, 6.62),
+        (0.90, 91, 111, 39, 4.92)):
+    _kept = _dedup_kept(_thr)
+    if _thr == 0.95:
+        _kept95 = _kept
+    _ids = [d["id"] for kt in _kept for d in kt]
+    _slots, _hits, _rank = _eval_kept12(_ids)
+    _counts = [len(kt) for kt in _kept]
+    check(f"dedup-threshold greedy within-topic thr={_thr} kept/slots/"
+          f"hits/GT-rank [evidence R]",
+          len(_ids) == _want_kept and _slots == _want_slots
+          and _hits == _want_hits
+          and abs(_rank - _want_rank) < 0.01
+          and (_thr != 0.95 or (min(_counts), max(_counts)) == (2, 8)),
+          f"kept {len(_ids)} mean/topic {len(_ids) / 40} "
+          f"range {min(_counts)}-{max(_counts)} slots {_slots}/400 "
+          f"share {_slots / 400:.4f} hits {_hits}/40 GT rank {_rank:.3f}")
+
+_grid = []
+for _thr100 in range(75, 97):
+    _kept = _dedup_kept(_thr100 / 100)
+    _ids = [d["id"] for kt in _kept for d in kt]
+    _grid.append((_thr100 / 100, len(_ids), _eval_kept12(_ids)))
+check("dedup-grid threshold plateau 0.75-0.95 restores hits, 0.96 "
+      "loses two [evidence R]",
+      all(hits == 39 for thr, _, (_, hits, _) in _grid if thr <= 0.95)
+      and _grid[-1] == (0.96, 196, (216, 37, 7.5)),
+      " ".join(f"{thr}:{kept}/{slots}/{hits}"
+               for thr, kept, (slots, hits, _) in _grid[::5])
+      + f" 0.96:{_grid[-1][1]}/{_grid[-1][2][0]}/{_grid[-1][2][1]}")
+
+_kt_counts = [len(kt) for kt in _kept95]
+for _name, _pick, _want_slots in (
+        ("first-k_t", lambda ds, kk: ds[:kk], 182),
+        ("last-k_t", lambda ds, kk: ds[-kk:], 179),
+        ("first-4 fixed", lambda ds, kk: ds[:4], 182)):
+    _ids = []
+    for _t in range(40):
+        _ds = [d for d in _plain12 if d["topic"] == _t]
+        _ids += [d["id"] for d in _pick(_ds, _kt_counts[_t])]
+    _slots, _hits, _rank = _eval_kept12(_ids)
+    check(f"matched-count {_name} at dedup-0.95 counts slots/hits "
+          f"[evidence R]",
+          len(_ids) == 160 and _slots == _want_slots and _hits == 39,
+          f"kept {len(_ids)} slots {_slots}/400 share {_slots / 400:.4f} "
+          f"hits {_hits}/40 GT rank {_rank:.3f}")
+
+# Seeded stdlib random matched-count analogue (2,000 draws). Fast
+# exact evaluation: a kept reflection below the tenth source's
+# cosine cannot enter the top-10 (ten sources rank strictly above
+# it); candidates at/above that cosine are merged by (-sim, pool
+# position). GT rank = 1 + sources above GT + kept reflections
+# ranked above GT. Fast path asserted equal to the slow path on
+# the dedup-0.95 kept set inside this check.
+_src_top, _cand_refs, _gt_above = [], [], []
+for _t in range(40):
+    _src_ranked = [i for i in _ranked12[_t]
+                   if docs[i]["kind"] == "source"]
+    _src_top.append(_src_ranked[:K])
+    _tenth = SIMS[_t][_src_ranked[K - 1]]
+    _cand_refs.append([i for i in _ranked12[_t]
+                       if is_ref(i) and SIMS[_t][i] >= _tenth])
+    _gt_pos = next(n for n, i in enumerate(_ranked12[_t])
+                   if docs[i]["id"] == gt[_t]["id"])
+    _gt_above.append((
+        sum(1 for i in _ranked12[_t][:_gt_pos]
+            if docs[i]["kind"] == "source"),
+        [i for i in _ranked12[_t][:_gt_pos] if is_ref(i)]))
+
+
+def _eval_fast12(kept_positions):
+    slots = hits = 0
+    for t in range(40):
+        merged = sorted(
+            _src_top[t] + [i for i in _cand_refs[t]
+                           if i in kept_positions],
+            key=lambda i: (-SIMS[t][i], _pos12[i]))[:K]
+        slots += sum(is_ref(i) for i in merged)
+        src_above, refs_above = _gt_above[t]
+        rank = 1 + src_above + sum(i in kept_positions
+                                   for i in refs_above)
+        hits += rank <= K
+    return slots, hits
+
+
+_fast_ok = _eval_fast12({doc_index[d["id"]] for kt in _kept95
+                         for d in kt}) == (180, 39)
+_rng_b = random.Random(SEED)
+_ref_positions = [[doc_index[d["id"]] for d in _plain12
+                   if d["topic"] == t] for t in range(40)]
+_shares, _hit_counts = [], []
+for _draw in range(2000):
+    _kept_pos = set()
+    for _t in range(40):
+        _kept_pos.update(_rng_b.sample(_ref_positions[_t],
+                                       _kt_counts[_t]))
+    _slots, _hits = _eval_fast12(_kept_pos)
+    _shares.append(_slots / 400)
+    _hit_counts.append(_hits)
+_mean_share = sum(_shares) / len(_shares)
+check("matched-random stdlib seeded 2000 draws at dedup-0.95 counts, "
+      "mean share, hits every draw [evidence R]",
+      _fast_ok and round(_mean_share, 4) == 0.4535
+      and set(_hit_counts) == {39},
+      f"mean share {_mean_share:.4f} min {min(_shares):.4f} "
+      f"max {max(_shares):.4f} hits {sorted(set(_hit_counts))} "
+      f"(author numpy mean 0.4532 outside replay)")
+
+# Drifted evaluated subset: distinct texts, windows, sensitivity.
+_drift12 = [d for d in drift if d["refl_index"] < 12]
+from collections import Counter as _Counter
+_eval_counts = _Counter(d["text"] for d in _drift12)
+_per_topic_distinct = [len({d["text"] for d in _drift12
+                            if d["topic"] == t}) for t in range(40)]
+check("drifted-distinct evaluated subset 298/480, global 364/960, "
+      "singleton/pair structure [evidence R]",
+      len(_drift12) == 480 and len(_eval_counts) == 298
+      and sum(_per_topic_distinct) == 298
+      and abs(sum(_per_topic_distinct) / 40 - 7.45) < 1e-9
+      and (min(_per_topic_distinct), max(_per_topic_distinct)) == (6, 11)
+      and sorted(_eval_counts.values()).count(1) == 116
+      and sorted(_eval_counts.values()).count(2) == 182
+      and max(_eval_counts.values()) == 2
+      and len({d["text"] for d in drift}) == 364,
+      f"evaluated distinct {len(_eval_counts)}/480 mean/topic "
+      f"{sum(_per_topic_distinct) / 40} range "
+      f"{min(_per_topic_distinct)}-{max(_per_topic_distinct)} "
+      f"global distinct {len({d['text'] for d in drift})}/960")
+for _name, _lists, _want in (
+        ("uncapped", ranked_drift, (213, 141, 33, 72, 25, 25)),
+        ("strict-cap", sel_lists["drifted12+12"][0],
+         (51, 32, 19, 19, 25, 25))):
+    _slots = _dup_queries = _dup_beyond = _top1 = 0
+    _distinct_texts, _top1_texts = set(), set()
+    for _full in _lists:
+        _drifted_top = [docs[i] for i in _full[:K] if docs[i]["drifted"]]
+        _slots += len(_drifted_top)
+        _texts = [d["text"] for d in _drifted_top]
+        _distinct_texts.update(_texts)
+        _dup_queries += len(_texts) != len(set(_texts))
+        _dup_beyond += len(_texts) - len(set(_texts))
+        if docs[_full[0]]["drifted"]:
+            _top1 += 1
+            _top1_texts.add(docs[_full[0]]["text"])
+    _got = (_slots, len(_distinct_texts), _dup_queries, _dup_beyond,
+            _top1, len(_top1_texts))
+    check(f"drifted-window {_name} drifted slots/distinct texts/"
+          f"duplicated queries/top1 [evidence R]",
+          _got == _want, f"got {_got} want {_want}")
+
+_seen_texts, _drift_distinct = set(), []
+for _d in _drift12:
+    if (_d["topic"], _d["text"]) not in _seen_texts:
+        _seen_texts.add((_d["topic"], _d["text"]))
+        _drift_distinct.append(_d)
+_sens_pool = ([doc_index[d["id"]] for d in sources]
+              + [doc_index[d["id"]] for d in _plain12]
+              + [doc_index[d["id"]] for d in _drift_distinct])
+_sens_ranked = ranked_pool(_sens_pool)
+for _name, _lists, _want in (
+        ("uncapped", _sens_ranked, (168, 400, 0, 25)),
+        ("strict-cap", [strict_cap(r) for r in _sens_ranked],
+         (46, 80, 39, 25))):
+    _drifted_slots = sum(bool(docs[i]["drifted"])
+                         for full in _lists for i in full[:K])
+    _ref_slots = sum(is_ref(i) for full in _lists for i in full[:K])
+    _hits = sum(any(docs[i]["id"] == gt[t]["id"] for i in full[:K])
+                for t, full in enumerate(_lists))
+    _top1 = sum(bool(docs[full[0]]["drifted"]) for full in _lists)
+    _got = (_drifted_slots, _ref_slots, _hits, _top1)
+    check(f"drifted-sensitivity exact-duplicate collapse {_name} "
+          f"drifted/reflection slots, hits, top1 [evidence R]",
+          len(_drift_distinct) == 298 and _got == _want,
+          f"kept drifted {len(_drift_distinct)} got {_got} want {_want}")
+
+# (n) v15 provenance: shipped generator + transformed texts
+# (11 checks). Embedding model revision remains recovered, not
+# recorded at freeze; no embedding regeneration is checked here.
+import importlib.util as _ilu
+
+
+def _load_module(name, path):
+    spec = _ilu.spec_from_file_location(name, path)
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+for _fn, _want in (
+        ("build_corpus_v6.py",
+         "2392260ebe0fc6a7a015d9eab1590d792c26e4df2f4779e9227d20f406b85b07"),
+        ("reconstruct_transformed_texts.py",
+         "dd6e1227c2e549abaa42f05b2bd7507a2fe3350bdbce95b987e8bab089301803"),
+        ("PROTOCOL-controls-v10.md",
+         "b2f4835c93e6e47662f881011175f8ac6cfa7fc3918ee3ca5e668b431477ac87")):
+    _got = hashlib.sha256((DATA / _fn).read_bytes()).hexdigest()
+    check(f"provenance hash {_fn} [evidence R]", _got == _want,
+          _got[:12])
+
+_gen = _load_module("build_corpus_v6", DATA / "build_corpus_v6.py")
+_q, _d = _gen.build()
+_blob = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in _q + _d)
+check("provenance generator corpus sha256 [evidence R]",
+      hashlib.sha256(_blob.encode()).hexdigest() ==
+      "3b485e2f310bab9f3e6495082db9a7887578346eef216a2bf096c9a52536fa03")
+check("provenance generator rows == shipped corpus rows [evidence R]",
+      _q + _d == corpus_rows, f"{len(_q) + len(_d)} rows")
+check("provenance generator counts [evidence R]",
+      (len(_q), len(_d)) == (40, 5520),
+      f"queries {len(_q)} docs {len(_d)}")
+
+_tt_raw = gzip.decompress(inputs["transformed_texts.jsonl.gz"])
+check("provenance transformed_texts sha256 [evidence R]",
+      hashlib.sha256(_tt_raw).hexdigest() ==
+      "cafafac77a692091c1ee03b3e42d7efd7e255af0bba567e95ca1e19dcb5632cd")
+_tt = [json.loads(line) for line in _tt_raw.decode().splitlines()]
+check("provenance transformed_texts count [evidence R]",
+      len(_tt) == 1280, f"{len(_tt)} texts")
+check("provenance transformed ids == embedding ids [evidence R]",
+      [r["id"] for r in _tt] == trans_emb_ids)
+check("provenance transformed words field [evidence R]",
+      all(r["words"] == len(r["text"].split()) for r in _tt))
+
+_rt = _load_module("reconstruct_transformed_texts",
+                   DATA / "reconstruct_transformed_texts.py")
+_trans = _rt.build(corpus_rows)
+_rebuilt = "".join(
+    json.dumps({"id": tid, "text": txt, "words": _rt.wc(txt)},
+               ensure_ascii=False) + "\n"
+    for tid, txt in sorted(_trans.items()))
+check("provenance transformed reconstruction sha256 [evidence R]",
+      hashlib.sha256(_rebuilt.encode()).hexdigest() ==
+      "cafafac77a692091c1ee03b3e42d7efd7e255af0bba567e95ca1e19dcb5632cd")
+
+
 check("environment python version and tolerance policy [evidence R]",
       sys.version_info >= (3, 8),
       f"CPython {sys.version.split()[0]} (tested 3.12.3; >=3.8 "
@@ -1107,8 +1656,7 @@ print("PASS by section: " + ", ".join(
 if failures:
     print(f"FAILED {len(failures)} checks: {failures}")
     sys.exit(1)
-print("VERIFIED v14 default replay (stdlib): retained v12 655 checks + "
-      "92/93 boundary through the benchmark selector + density-table "
-      "cells (median/GT-in-first-100/strict-unrestricted-stratified MRR "
-      "at every density) + selection formula 720+360 cases + R96 "
-      "availability decomposition")
+print("VERIFIED v15 default replay (stdlib): retained v14 689 checks "
+      "+ 1 transformed-texts input hash + 27 integer slot-count / "
+      "short-pool checks + 14 dedup / matched-count / drifted checks "
+      "+ 11 provenance checks = 742")

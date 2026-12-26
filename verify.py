@@ -1,16 +1,33 @@
 #!/usr/bin/env python3
-"""certXiv v12 DEFAULT replay: extended 18-source benchmark checks.
+"""certXiv v14 DEFAULT replay: extended 18-source benchmark checks.
 
 Stdlib only, no network, no subprocess, no temp files, no private data.
 Self-contained in this file (same structure as the v11 root replay):
-base64 inputs under certxiv/v12/inputs/ are decoded in memory and
+base64 inputs under certxiv/v14/inputs/ are decoded in memory and
 every check runs here. Expected regression values for the new
-sections are in certxiv/v12/expected_v12.json, generated from the
+sections are in certxiv/v14/expected_v14.json, generated from the
 v11 work-a outputs (provenance hashes inside that file) and labelled
 non-independent there; the abstract/headline numbers, the v10
 controls results, and the per-topic algebraic identities are the
 independent checks. See CLAIM-TO-CHECK.md beside this file for the
 claim-by-claim table (metric / input / tolerance / status).
+
+Python: stdlib only; tested on CPython 3.12.3 (the interpreter version
+is printed at start-up and asserted >= 3.8 in the environment check).
+No other Python version is claimed verified. Tolerances, per metric:
+counts / ranks / slots / hits / starved / GT-in-first-100 exact;
+medians of 40 integer counts exact (multiples of 0.5); shares and
+recalls exact as slot/hit counts and < 5e-4 against regression means;
+full-precision MRR < 2e-6 against regression values, Table 3 MRR
+exact after rounding to 3 decimals; cosine/MRR means in controls and
+contrasts 2e-6 (exact-keys 1e-9); bootstrap CI endpoints Monte-Carlo
+tolerance 0.01 (gt_rank diffs max(0.15, dose/40+0.05), see below).
+Evidence labels are metric-level, not row-level: R = recomputed from
+shipped inputs against a number stated in the manuscript/abstract
+(hardcoded here); Rr = recomputed and pinned to a regression expected
+value in expected_v14.json (non-independent); A = author measurement
+outside this replay; U = undefined / not claimed. CLAIM-TO-CHECK.md
+carries the label for every metric; new v14 check names carry theirs.
 
 Checks: input hashes, headline (unrestricted vs strict finite-pool
 cap, incl. R96 stratified), strict-vs-unrestricted per density, all
@@ -21,7 +38,21 @@ density, below-saturation controls (10 conditions x 7 doses:
 aggregates, all 462 paired contrasts with bootstrap CIs, per-topic
 GT ranks), stratified retrieval per density, explicit abstract
 bundles (multiplicity composition-vs-ranking, one-reflection top-1,
-padding, wording below saturation).
+padding, wording below saturation). v14 adds, after the retained v12
+655 checks in their original order: direct asserts for every remaining
+density-table cell (median/mean non-reflections and reflection counts
+in the first 100, ground truth in first 100, strict / unrestricted /
+stratified share, recall and MRR at every density incl. intermediate
+R2-R48 and drifted, top-10 set differences, strict-minus-unrestricted
+mean differences, uncapped share/recall), the selection-formula
+verification (strict and unrestricted, 9 conditions x 40 queries x 2
+selectors = 720 cases; stratified 360 more), the R96 availability
+decomposition (34/5/1, 131 non-reflections, 269 slots), a
+deferred-order boundary check, and the Python-version check. The
+92/93 boundary checks call the same strict_cap / unrestricted_cap
+functions as the benchmark (with a synthetic is_ref predicate), not a
+re-implementation; the matched-controls cap likewise delegates to the
+same selector core.
 
 One honest difference from the numpy reference (work-a measure_a.py):
 bootstrap CIs use the stdlib Mersenne-Twister RNG (random.Random,
@@ -46,7 +77,7 @@ from array import array
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DATA = HERE / "certxiv" / "v12"
+DATA = HERE / "certxiv" / "v14"
 K, C, P, SEED = 10, 2, 100, 20261226
 HASHES = {
     "corpus-v6.jsonl.gz": "32d9c60ad22bfc6f076db38e713bd26cc2a9f00c0def478678e3d0060f049d29",
@@ -80,6 +111,7 @@ def decode(name):
     return base64.b64decode(raw)
 
 
+print(f"python {sys.version.split()[0]} (stdlib only)")
 inputs = {}
 for fn, want in HASHES.items():
     inputs[fn] = decode(fn)
@@ -137,44 +169,53 @@ def is_ref(i):
     return docs[i]["kind"] == "reflection"
 
 
-def strict_cap(ranked):
+def _select_topk(ranked, is_ref_fn, strict):
+    """The one selector core. Benchmark, matched controls and the 92/93
+    synthetic boundary all select through this function (strict_cap /
+    unrestricted_cap below, cap_items in section (c), boundary in (f));
+    there is no second implementation to drift from it.
+    strict: scan only the first P, defer excess reflections, backfill
+    leftover slots from the deferred in-pool reflections in rank order.
+    unrestricted: keep scanning past P, never admit more than C
+    reflections."""
     sel, deferred, nref = [], [], 0
     for i in ranked[:P]:
         if len(sel) >= K:
             break
-        if is_ref(i):
+        if is_ref_fn(i):
             if nref >= C:
-                deferred.append(i)
+                if strict:
+                    deferred.append(i)
                 continue
             nref += 1
         sel.append(i)
-    for i in deferred:
-        if len(sel) >= K:
-            break
-        sel.append(i)
+    if strict:
+        for i in deferred:
+            if len(sel) >= K:
+                break
+            sel.append(i)
+    elif len(sel) < K:
+        for i in ranked[P:]:
+            if len(sel) >= K:
+                break
+            if is_ref_fn(i) and nref >= C:
+                continue
+            if is_ref_fn(i):
+                nref += 1
+            sel.append(i)
+    return sel
+
+
+def strict_cap(ranked, is_ref_fn=None):
+    sel = _select_topk(ranked, is_ref if is_ref_fn is None else is_ref_fn,
+                       strict=True)
     chosen = set(sel)
     return sel + [i for i in ranked if i not in chosen]
 
 
-def unrestricted_cap(ranked):
-    sel, nref = [], 0
-    for i in ranked[:P]:
-        if len(sel) >= K:
-            break
-        if is_ref(i):
-            if nref >= C:
-                continue
-            nref += 1
-        sel.append(i)
-    if len(sel) < K:
-        for i in ranked[P:]:
-            if len(sel) >= K:
-                break
-            if is_ref(i) and nref >= C:
-                continue
-            if is_ref(i):
-                nref += 1
-            sel.append(i)
+def unrestricted_cap(ranked, is_ref_fn=None):
+    sel = _select_topk(ranked, is_ref if is_ref_fn is None else is_ref_fn,
+                       strict=False)
     chosen = set(sel)
     return sel + [i for i in ranked if i not in chosen]
 
@@ -242,7 +283,7 @@ for name, got, want in headline:
     check(f"headline {name}", got == want, f"got {got} expected {want}")
 
 # (b) strict vs unrestricted per density vs regression expected
-expected = json.loads((DATA / "expected_v12.json").read_text())
+expected = json.loads((DATA / "expected_v14.json").read_text())
 conds = [(f"R{R}", ranked_R(R)) for R in (0, 2, 4, 8, 12, 24, 48, 96)]
 drift_pool = [doc_index[d["id"]] for d in sources] + \
              [doc_index[d["id"]] for d in plain if d["refl_index"] < 12] + \
@@ -329,32 +370,11 @@ src_items = [("source", "source", d["topic"], d["ground_truth_for"], doc_sims(d[
 
 
 def cap_items(ranked, strict):
-    sel, deferred, nref = [], [], 0
-    for pos in ranked[:P]:
-        if len(sel) >= K:
-            break
-        if pool_items[pos][0] == "reflection":
-            if nref >= C:
-                if strict:
-                    deferred.append(pos)
-                continue
-            nref += 1
-        sel.append(pos)
-    if strict:
-        for pos in deferred:
-            if len(sel) >= K:
-                break
-            sel.append(pos)
-    elif len(sel) < K:
-        for pos in ranked[P:]:
-            if len(sel) >= K:
-                break
-            if pool_items[pos][0] == "reflection" and nref >= C:
-                continue
-            if pool_items[pos][0] == "reflection":
-                nref += 1
-            sel.append(pos)
-    return sel
+    # Same selector core as the benchmark (see _select_topk); only the
+    # is_ref predicate differs (control-item labels instead of docs).
+    return _select_topk(ranked,
+                        lambda pos: pool_items[pos][0] == "reflection",
+                        strict)
 
 
 pool_items = []
@@ -568,38 +588,12 @@ for case in expected["regression_92_93"]:
     synth_ranked = list(range(120))  # positions 100..119: extra sources
     synth_is_ref = refs + [0] * 20
 
-    def synth_share(cap_fn):
-        # reuse strict/unrestricted logic on a synthetic is_ref vector by
-        # temporarily ranking positions; caps below mirror strict_cap /
-        # unrestricted_cap exactly, on positions instead of doc indices.
-        sel, deferred, nref = [], [], 0
-        for i in synth_ranked[:P]:
-            if len(sel) >= K:
-                break
-            if synth_is_ref[i]:
-                if nref >= C:
-                    if cap_fn == "strict":
-                        deferred.append(i)
-                    continue
-                nref += 1
-            sel.append(i)
-        if cap_fn == "strict":
-            for i in deferred:
-                if len(sel) >= K:
-                    break
-                sel.append(i)
-        elif len(sel) < K:
-            for i in synth_ranked[P:]:
-                if len(sel) >= K:
-                    break
-                if synth_is_ref[i] and nref >= C:
-                    continue
-                if synth_is_ref[i]:
-                    nref += 1
-                sel.append(i)
-        return sum(synth_is_ref[i] for i in sel[:K]) / K
-
-    s_share, u_share = synth_share("strict"), synth_share("unrestricted")
+    # Same selector functions as the benchmark, on synthetic positions
+    # with a synthetic is_ref predicate -- not a re-implementation.
+    s_sel = strict_cap(synth_ranked, synth_is_ref.__getitem__)[:K]
+    u_sel = unrestricted_cap(synth_ranked, synth_is_ref.__getitem__)[:K]
+    s_share = sum(synth_is_ref[i] for i in s_sel) / K
+    u_share = sum(synth_is_ref[i] for i in u_sel) / K
     check(f"boundary92/93 nref100={nref100} {case['placement']}",
           s_share == case["strict_share"]
           and u_share == case["unrestricted_share"]
@@ -612,7 +606,7 @@ for case in expected["regression_92_93"]:
 # recomputation, checked here on the ranked lists):
 #   final_rank = source_only_rank + higher_own + higher_foreign
 #   remove_own_rank = source_only_rank + higher_foreign
-# Aggregates and per-topic ranks are regression vs work-a (expected_v12).
+# Aggregates and per-topic ranks are regression vs work-a (expected_v14).
 src_only_rank = []
 for t in range(40):
     src_only_rank.append(next(n + 1 for n, i in enumerate(ranked_R(0)[t])
@@ -895,6 +889,217 @@ check("abstract length padding changes cosine, no separated composition "
       pad_ok, "; ".join(pad_detail))
 
 
+# (k) v14: every remaining density-table cell asserted directly.
+# Table 3 (v13 manuscript, rows D1-D8 plus the R0 baseline) transcribed
+# here as hardcoded manuscript numbers [evidence R]: starved queries,
+# min/median non-reflections in first 100, GT in first 100, and per
+# selector (reflection slots of 400, GT hits of 40, MRR rounded 3dp).
+# Full-precision values are pinned to expected_v14.json [evidence Rr]:
+# cap_by_condition (v11 work-a regression) and density_table_v14
+# (GT-in-first-100, non-reflection total, stratified share/recall/MRR).
+# Metric-level labels: pool counts/medians/slots/hits/rounded MRR = R
+# (table) and Rr (full precision); mean counts, reflection-count
+# min/median/max, set differences, mean differences, uncapped
+# share/recall = Rr only (not in Table 3).
+TABLE3 = {
+    # cond: (starved, min_nonref, median_nonref, gt_in_first100,
+    #        strict(slots,hits,mrr3), unrestricted(...), stratified(...))
+    "R0": (0, 100, 100.0, 40, (0, 39, 0.783), (0, 39, 0.783), (0, 39, 0.783)),
+    "R2": (0, 65, 92.0, 40, (80, 39, 0.307), (80, 39, 0.307), (80, 39, 0.307)),
+    "R4": (0, 46, 84.0, 40, (80, 39, 0.290), (80, 39, 0.290), (80, 39, 0.290)),
+    "R8": (0, 31, 70.5, 40, (80, 39, 0.286), (80, 39, 0.286), (80, 39, 0.286)),
+    "R12": (0, 18, 59.5, 40, (80, 39, 0.286), (80, 39, 0.286), (80, 39, 0.286)),
+    "R24": (1, 7, 35.5, 40, (81, 39, 0.286), (80, 39, 0.286), (80, 39, 0.286)),
+    "R48": (7, 1, 19.0, 40, (101, 39, 0.286), (80, 39, 0.286), (80, 39, 0.286)),
+    "R96": (40, 1, 4.0, 34, (269, 34, 0.266), (80, 39, 0.285), (80, 39, 0.285)),
+    "drifted12+12": (0, 8, 35.0, 40, (80, 39, 0.286), (80, 39, 0.286),
+                     (80, 39, 0.286)),
+}
+pools_by_cond = {f"R{R}": pool_R(R) for R in (0, 2, 4, 8, 12, 24, 48, 96)}
+pools_by_cond["drifted12+12"] = drift_pool
+ranked_by_cond = dict(conds)
+sel_lists = {}  # cond -> (strict, unrestricted, stratified) full lists
+for cond, ranked in conds:
+    e = expected["cap_by_condition"][cond]
+    ev = expected["density_table_v14"][cond]
+    tab = TABLE3[cond]
+    nonref100 = [sum(not is_ref(i) for i in r[:P]) for r in ranked]
+    refl100 = [P - n for n in nonref100]
+    gt100 = sum(any(docs[i]["id"] == gt[t]["id"] for i in r[:P])
+                for t, r in enumerate(ranked))
+    pool_ok = (
+        sum(n < K - C for n in nonref100) == tab[0] == e["starved_queries"]
+        and min(nonref100) == tab[1] == e["nonreflections_first100_min"]
+        and median40(nonref100) == tab[2]
+        == e["nonreflections_first100_median"]
+        and abs(sum(nonref100) / 40
+                - e["nonreflections_first100_mean"]) < 1e-9
+        and sum(nonref100) == ev["nonreflections_first100_total"]
+        and min(refl100) == e["reflections_first100_min"]
+        and median40(refl100) == e["reflections_first100_median"]
+        and max(refl100) == e["reflections_first100_max"]
+        and gt100 == tab[3] == ev["gt_in_first100"])
+    check(f"density-pool {cond} starved/min/median/mean nonreflections "
+          f"first100, reflection min/median/max, GT-in-first100 "
+          f"[evidence R table, Rr mean/reflection-counts]", pool_ok,
+          f"starved {tab[0]}/40 nonref min/median/mean "
+          f"{min(nonref100)}/{median40(nonref100)}/"
+          f"{sum(nonref100) / 40} total {sum(nonref100)} "
+          f"GT-in-first100 {gt100}/40")
+    lists = ([strict_cap(r) for r in ranked],
+             [unrestricted_cap(r) for r in ranked],
+             stratified_lists(pools_by_cond[cond]))
+    sel_lists[cond] = lists
+    agg = [agg_metrics(x) for x in lists]
+    slots_hits = [(sum(is_ref(i) for full in x for i in full[:K]),
+                   sum(any(docs[i]["id"] == gt[t]["id"] for i in full[:K])
+                       for t, full in enumerate(x))) for x in lists]
+    full_want = [(e["strict_share"], e["strict_recall10"],
+                  e["strict_mrr_unified"]),
+                 (e["unrestricted_share"], e["unrestricted_recall10"],
+                  e["unrestricted_mrr_unified"]),
+                 (ev["stratified_share"], ev["stratified_recall10"],
+                  ev["stratified_mrr_unified"])]
+    sel_ok = all(
+        slots_hits[j] == tab[4 + j][:2]
+        and round(agg[j][2], 3) == tab[4 + j][2]
+        and abs(agg[j][0] - full_want[j][0]) < 5e-4
+        and abs(agg[j][1] - full_want[j][1]) < 5e-4
+        and abs(agg[j][2] - full_want[j][2]) < 2e-6
+        for j in range(3))
+    check(f"density-selectors {cond} strict/unrestricted/stratified "
+          f"slots/hits/share/recall/MRR [evidence R slots/hits/rounded "
+          f"MRR, Rr full-precision]", sel_ok,
+          " ".join(f"{name} {slots_hits[j][0]}/400 {slots_hits[j][1]}/40 "
+                   f"MRR {agg[j][2]:.6f} ({round(agg[j][2], 3)})"
+                   for j, name in enumerate(
+                       ("strict", "unrestricted", "stratified"))))
+    s_lists, u_lists = lists[0], lists[1]
+    set_differs = sum(set(a[:K]) != set(b[:K])
+                      for a, b in zip(s_lists, u_lists))
+    def per_query(full_lists):
+        rows = []
+        for t, full in enumerate(full_lists):
+            rank = next(n + 1 for n, i in enumerate(full)
+                        if docs[i]["id"] == gt[t]["id"])
+            rows.append((sum(is_ref(i) for i in full[:K]) / K,
+                         1.0 if rank <= K else 0.0, 1.0 / rank, rank))
+        return rows
+    s_rows, u_rows = per_query(s_lists), per_query(u_lists)
+    mean_diffs = [sum(s_rows[t][j] - u_rows[t][j] for t in range(40)) / 40
+                  for j in range(4)]
+    unc = agg_metrics(ranked)
+    diff_ok = (
+        set_differs == e["queries_top10_set_differs"]
+        and abs(mean_diffs[0] - e["mean_diff_share"]) < 1e-9
+        and abs(mean_diffs[1] - e["mean_diff_recall"]) < 1e-9
+        and abs(mean_diffs[2] - e["mean_diff_mrr"]) < 2e-6
+        and abs(mean_diffs[3] - e["mean_diff_gt_rank"]) < 1e-9
+        and abs(unc[0] - e["uncapped_share"]) < 5e-4
+        and abs(unc[1] - e["uncapped_recall10"]) < 5e-4)
+    check(f"density-diffs {cond} top10-set-differs, strict-minus-"
+          f"unrestricted mean share/recall/MRR/GT-rank diffs, uncapped "
+          f"share/recall [evidence Rr]", diff_ok,
+          f"set differs {set_differs}/40 mean diffs share "
+          f"{mean_diffs[0]:+.4f} recall {mean_diffs[1]:+.4f} MRR "
+          f"{mean_diffs[2]:+.6f} GT-rank {mean_diffs[3]:+.3f} "
+          f"uncapped {unc[0]:.4f}/{unc[1]:.3f}")
+
+# Selection formula (manuscript Section 3.9): for the GT source with
+# mixed rank r and non-reflection rank s, strict selects it into the
+# top-k iff r <= P and s + min(c, r-s) <= k; unrestricted iff the
+# second condition alone; stratified iff s <= k-c. Asserted against
+# the actual selectors on all 9 conditions x 40 queries (strict +
+# unrestricted = the manuscript's 720 cases; stratified 360 more).
+formula_cases = {"strict": [0, 0], "unrestricted": [0, 0],
+                 "stratified": [0, 0]}  # name -> [cases, mismatches]
+for cond, ranked in conds:
+    lists = sel_lists[cond]
+    for t in range(40):
+        r = next(n + 1 for n, i in enumerate(ranked[t])
+                 if docs[i]["id"] == gt[t]["id"])
+        s = sum(not is_ref(i) for i in ranked[t][:r])
+        admission = s + min(C, r - s) <= K
+        predicted = {"strict": r <= P and admission,
+                     "unrestricted": admission,
+                     "stratified": s <= K - C}
+        for j, name in enumerate(("strict", "unrestricted", "stratified")):
+            selected = any(docs[i]["id"] == gt[t]["id"]
+                           for i in lists[j][t][:K])
+            formula_cases[name][0] += 1
+            formula_cases[name][1] += selected != predicted[name]
+for name in ("strict", "unrestricted", "stratified"):
+    cases, mismatches = formula_cases[name]
+    check(f"selection-formula {name} GT selection condition vs actual "
+          f"selector, 9 conditions x 40 queries [evidence R]",
+          cases == 360 and mismatches == 0,
+          f"{cases} cases, {mismatches} mismatches"
+          + (" (strict+unrestricted = manuscript 720 cases)"
+             if name == "unrestricted" else ""))
+
+# R96 availability decomposition (manuscript Section 3.9 / Table 3 D7
+# note): 34 GT in first 100 and all returned by strict; 5 outside the
+# pool but returned by unrestricted/stratified; 1 returned by none.
+r96_ranked = ranked_by_cond["R96"]
+r96_lists = sel_lists["R96"]
+outside, nowhere, inside_returned = [], [], 0
+for t in range(40):
+    r = next(n + 1 for n, i in enumerate(r96_ranked[t])
+             if docs[i]["id"] == gt[t]["id"])
+    s = sum(not is_ref(i) for i in r96_ranked[t][:r])
+    returned = [any(docs[i]["id"] == gt[t]["id"] for i in x[t][:K])
+                for x in r96_lists]
+    if r <= P and returned[0]:
+        inside_returned += 1
+    elif not returned[0] and (returned[1] or returned[2]):
+        outside.append((t, r, s))
+    elif not any(returned):
+        nowhere.append((t, r, s))
+check("r96-availability 34 in-pool returned / 5 outside-pool only / "
+      "1 no selector, with topic/rank/nonref-rank [evidence R]",
+      inside_returned == 34
+      and sorted(outside) == [(0, 101, 5), (14, 102, 6), (18, 118, 2),
+                              (32, 103, 6), (35, 106, 3)]
+      and nowhere == [(9, 139, 43)],
+      f"inside {inside_returned}/40 outside {sorted(outside)} "
+      f"nowhere {nowhere}")
+r96_nonref_total = sum(sum(not is_ref(i) for i in r[:P])
+                       for r in r96_ranked)
+r96_admitted_nonref = sum(sum(not is_ref(i) for i in full[:K])
+                          for full in r96_lists[0])
+r96_ref_slots = sum(sum(is_ref(i) for i in full[:K])
+                    for full in r96_lists[0])
+check("r96-availability arithmetic 131 nonreflections in pools, all "
+      "admitted, 400-131=269 reflection slots [evidence R]",
+      r96_nonref_total == 131 and r96_admitted_nonref == 131
+      and r96_ref_slots == 269 == 400 - r96_nonref_total,
+      f"nonref in first100 {r96_nonref_total}, admitted "
+      f"{r96_admitted_nonref}, reflection slots {r96_ref_slots}/400")
+
+# Deferred order: backfilled reflections are appended after first-pass
+# admissions, not restored to ranking position (Section 3.9). Same
+# benchmark selector functions, synthetic predicate. Pool: 93
+# reflections in first 100 (positions 0,1,2 then 10..99), 7
+# non-reflections (3..9), extra sources beyond the pool (100..119).
+synth_is_ref = [1, 1, 1] + [0] * 7 + [1] * 90 + [0] * 20
+synth_ranked = list(range(120))
+s_order = strict_cap(synth_ranked, synth_is_ref.__getitem__)[:K]
+u_order = unrestricted_cap(synth_ranked, synth_is_ref.__getitem__)[:K]
+check("boundary-order deferred reflection appended after first-pass "
+      "admissions, same strict_cap/unrestricted_cap [evidence R]",
+      s_order == [0, 1, 3, 4, 5, 6, 7, 8, 9, 2]
+      and u_order == [0, 1, 3, 4, 5, 6, 7, 8, 9, 100],
+      f"strict order {s_order} unrestricted order {u_order}")
+
+check("environment python version and tolerance policy [evidence R]",
+      sys.version_info >= (3, 8),
+      f"CPython {sys.version.split()[0]} (tested 3.12.3; >=3.8 "
+      f"asserted, no other version claimed); tolerances: counts/"
+      f"ranks/slots/hits/medians exact, shares/recalls <5e-4 vs "
+      f"regression, full-precision MRR <2e-6, Table 3 MRR exact at "
+      f"3dp, cosine/MRR means 2e-6, bootstrap CI MC 0.01 / "
+      f"gt_rank max(0.15, dose/40+0.05)")
+
 passed = counts["_total"] - len(failures)
 print(f"\n{passed}/{counts['_total']} PASS, {len(failures)} FAIL")
 print("PASS by section: " + ", ".join(
@@ -902,7 +1107,8 @@ print("PASS by section: " + ", ".join(
 if failures:
     print(f"FAILED {len(failures)} checks: {failures}")
     sys.exit(1)
-print("VERIFIED v12 default replay (stdlib): v11 checks + 92/93 boundary + "
-      "own/foreign decomposition + removal + below-saturation (aggregates, "
-      "462 contrasts, per-topic ranks) + stratified per density + "
-      "abstract bundles")
+print("VERIFIED v14 default replay (stdlib): retained v12 655 checks + "
+      "92/93 boundary through the benchmark selector + density-table "
+      "cells (median/GT-in-first-100/strict-unrestricted-stratified MRR "
+      "at every density) + selection formula 720+360 cases + R96 "
+      "availability decomposition")

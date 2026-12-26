@@ -1,22 +1,38 @@
 #!/usr/bin/env python3
-"""certXiv v11 DEFAULT replay: extended 18-source benchmark checks.
+"""certXiv v12 DEFAULT replay: extended 18-source benchmark checks.
 
 Stdlib only, no network, no subprocess, no temp files, no private data.
-Self-contained in this file (same structure as the v10 replay that
-certXiv accepted): base64 inputs under certxiv/v11/inputs/ are decoded
-in memory and every check runs here.
+Self-contained in this file (same structure as the v11 root replay):
+base64 inputs under certxiv/v12/inputs/ are decoded in memory and
+every check runs here. Expected regression values for the new
+sections are in certxiv/v12/expected_v12.json, generated from the
+v11 work-a outputs (provenance hashes inside that file) and labelled
+non-independent there; the abstract/headline numbers, the v10
+controls results, and the per-topic algebraic identities are the
+independent checks. See CLAIM-TO-CHECK.md beside this file for the
+claim-by-claim table (metric / input / tolerance / status).
 
-62 checks: input hashes, Section 3.6 headline (unrestricted vs strict
-finite-pool cap), strict-vs-unrestricted per density, all 18 matched
-controls vs v10 results, 21 contrast bootstrap CIs, drifted experiment.
+Checks: input hashes, headline (unrestricted vs strict finite-pool
+cap, incl. R96 stratified), strict-vs-unrestricted per density, all
+18 matched controls vs v10 results, 21 contrast bootstrap CIs,
+drifted experiment, 92/93 synthetic boundary, own/foreign
+displacement decomposition and remove-own counterfactual per
+density, below-saturation controls (10 conditions x 7 doses:
+aggregates, all 462 paired contrasts with bootstrap CIs, per-topic
+GT ranks), stratified retrieval per density, explicit abstract
+bundles (multiplicity composition-vs-ranking, one-reflection top-1,
+padding, wording below saturation).
 
-One honest difference from certxiv/v11/verify_v11.py (the numpy
-reference): bootstrap CIs use the stdlib Mersenne-Twister RNG
-(random.Random, same seed 20261226, same 10,000 resamples, same
-percentile definition) instead of numpy PCG64, so CI endpoints are
-checked to Monte-Carlo tolerance (0.01) rather than 2e-6; mean,
-median and sign counts are checked exactly. Every other number is
-checked at the reference tolerances.
+One honest difference from the numpy reference (work-a measure_a.py):
+bootstrap CIs use the stdlib Mersenne-Twister RNG (random.Random,
+same seed 20261226, same 10,000 resamples, same percentile
+definition) instead of numpy PCG64, so CI endpoints are checked to
+Monte-Carlo tolerance (0.01; for gt_rank diffs max(0.15, dose/40+0.05)
+ranks, because identical-copy rank diffs are multiples of the dose, so
+the bootstrap-mean support step is dose/40 and an MC percentile
+endpoint can shift by one support step) rather than 2e-6; mean, median and sign counts are checked
+exactly (cosine/MRR means to 2e-6). Every other number is checked
+at the reference tolerances stated per section.
 """
 import base64
 import gzip
@@ -30,7 +46,7 @@ from array import array
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DATA = HERE / "certxiv" / "v11"
+DATA = HERE / "certxiv" / "v12"
 K, C, P, SEED = 10, 2, 100, 20261226
 HASHES = {
     "corpus-v6.jsonl.gz": "32d9c60ad22bfc6f076db38e713bd26cc2a9f00c0def478678e3d0060f049d29",
@@ -42,9 +58,13 @@ PARTS = {"corpus-v6.jsonl.gz": 1, "controls_results_v10.json": 1,
          "embeddings-f32.bin.gz": 7, "transformed_embeddings.jsonl.gz": 5}
 
 failures = []
+counts = {}
 
 
 def check(name, ok, detail=""):
+    section = name.split(" ", 1)[0]
+    counts[section] = counts.get(section, 0) + (1 if ok else 0)
+    counts["_total"] = counts.get("_total", 0) + 1
     print(("PASS " if ok else "FAIL ") + name + (f"  {detail}" if detail else ""))
     if not ok:
         failures.append(name)
@@ -215,12 +235,14 @@ headline = [
      agg_metrics_r([unrestricted_cap(r) for r in ranked_R(96)]), (0.2, 0.975, 0.285)),
     ("R96 strict_cap (finite P=100) -- DIFFERS, see RESULTS.md",
      agg_metrics_r([strict_cap(r) for r in ranked_R(96)]), (0.672, 0.85, 0.266)),
+    ("R96 stratified (abstract: holds 0.200/0.975)",
+     agg_metrics_r(stratified_lists(pool_R(96)))[:2], (0.2, 0.975)),
 ]
 for name, got, want in headline:
     check(f"headline {name}", got == want, f"got {got} expected {want}")
 
 # (b) strict vs unrestricted per density vs regression expected
-expected = json.loads((DATA / "expected_v11.json").read_text())
+expected = json.loads((DATA / "expected_v12.json").read_text())
 conds = [(f"R{R}", ranked_R(R)) for R in (0, 2, 4, 8, 12, 24, 48, 96)]
 drift_pool = [doc_index[d["id"]] for d in sources] + \
              [doc_index[d["id"]] for d in plain if d["refl_index"] < 12] + \
@@ -533,8 +555,354 @@ for metric in ("drifted_share", "recall", "mrr_unified"):
     print(f"drifted CI95 paired_strict_minus_unrestricted.{metric}: "
           f"[{ci[0]:+.4f}, {ci[1]:+.4f}]")
 
+
+# (f) 92/93 synthetic boundary: finite pool P=100, k=10, c=2.
+# Starved iff fewer than k-c=8 non-reflections in the first 100, i.e.
+# >=93 reflections. Both placements; 91 nonreflections-first is the
+# placement-sensitive case (9 non-reflections + 1 reflection selected).
+for case in expected["regression_92_93"]:
+    nref100 = case["reflections_in_first100"]
+    refs = [1] * nref100 + [0] * (100 - nref100)
+    if case["placement"] == "nonreflections_first":
+        refs = refs[::-1]
+    synth_ranked = list(range(120))  # positions 100..119: extra sources
+    synth_is_ref = refs + [0] * 20
+
+    def synth_share(cap_fn):
+        # reuse strict/unrestricted logic on a synthetic is_ref vector by
+        # temporarily ranking positions; caps below mirror strict_cap /
+        # unrestricted_cap exactly, on positions instead of doc indices.
+        sel, deferred, nref = [], [], 0
+        for i in synth_ranked[:P]:
+            if len(sel) >= K:
+                break
+            if synth_is_ref[i]:
+                if nref >= C:
+                    if cap_fn == "strict":
+                        deferred.append(i)
+                    continue
+                nref += 1
+            sel.append(i)
+        if cap_fn == "strict":
+            for i in deferred:
+                if len(sel) >= K:
+                    break
+                sel.append(i)
+        elif len(sel) < K:
+            for i in synth_ranked[P:]:
+                if len(sel) >= K:
+                    break
+                if synth_is_ref[i] and nref >= C:
+                    continue
+                if synth_is_ref[i]:
+                    nref += 1
+                sel.append(i)
+        return sum(synth_is_ref[i] for i in sel[:K]) / K
+
+    s_share, u_share = synth_share("strict"), synth_share("unrestricted")
+    check(f"boundary92/93 nref100={nref100} {case['placement']}",
+          s_share == case["strict_share"]
+          and u_share == case["unrestricted_share"]
+          and s_share == case["manuscript_expected_strict_share"],
+          f"strict share {s_share} unrestricted {u_share} "
+          f"expected {case['strict_share']}/{case['unrestricted_share']}")
+
+# (g) own/foreign displacement decomposition + remove-own counterfactual,
+# per density. Identity per topic (asserted in work-a by direct
+# recomputation, checked here on the ranked lists):
+#   final_rank = source_only_rank + higher_own + higher_foreign
+#   remove_own_rank = source_only_rank + higher_foreign
+# Aggregates and per-topic ranks are regression vs work-a (expected_v12).
+src_only_rank = []
+for t in range(40):
+    src_only_rank.append(next(n + 1 for n, i in enumerate(ranked_R(0)[t])
+                              if docs[i]["id"] == gt[t]["id"]))
+
+
+def median40(vals):
+    sv = sorted(vals)
+    return (sv[19] + sv[20]) / 2
+
+
+disp_conds = [(f"R{R}", ranked_R(R)) for R in (0, 2, 4, 8, 12, 24, 48, 96)]
+disp_conds.append(("drifted12+12", ranked_drift))
+disp_rows_by_cond = {}
+for cond, ranked in disp_conds:
+    rows = []
+    for t in range(40):
+        r = ranked[t]
+        final_rank = next(n + 1 for n, i in enumerate(r)
+                          if docs[i]["id"] == gt[t]["id"])
+        above = r[:final_rank - 1]
+        own = sum(is_ref(i) and docs[i]["topic"] == t for i in above)
+        foreign = sum(is_ref(i) and docs[i]["topic"] != t for i in above)
+        # direct remove-own: filter own reflections out of the ranked list
+        cf_rank = next(n + 1 for n, i in enumerate(
+            [i for i in r if not (is_ref(i) and docs[i]["topic"] == t)])
+            if docs[i]["id"] == gt[t]["id"])
+        s_rank = next(n + 1 for n, i in enumerate(strict_cap(r))
+                      if docs[i]["id"] == gt[t]["id"])
+        u_rank = next(n + 1 for n, i in enumerate(unrestricted_cap(r))
+                      if docs[i]["id"] == gt[t]["id"])
+        rows.append([src_only_rank[t], own, foreign, final_rank,
+                     s_rank, u_rank, cf_rank])
+    disp_rows_by_cond[cond] = rows
+    e = expected["displacement_by_condition"][cond]
+    ident = all(row[3] == row[0] + row[1] + row[2]
+                and row[6] == row[0] + row[2] for row in rows)
+    mean = lambda j: sum(row[j] for row in rows) / 40
+    tot = mean(3) - mean(0)
+    agg_ok = (
+        abs(mean(0) - e["source_only_rank_mean"]) < 1e-9
+        and median40([row[0] for row in rows]) == e["source_only_rank_median"]
+        and abs(mean(1) - e["higher_own_mean"]) < 1e-9
+        and median40([row[1] for row in rows]) == e["higher_own_median"]
+        and min(row[1] for row in rows) == e["higher_own_min"]
+        and max(row[1] for row in rows) == e["higher_own_max"]
+        and abs(mean(2) - e["higher_foreign_mean"]) < 1e-9
+        and median40([row[2] for row in rows]) == e["higher_foreign_median"]
+        and min(row[2] for row in rows) == e["higher_foreign_min"]
+        and max(row[2] for row in rows) == e["higher_foreign_max"]
+        and abs(mean(3) - e["final_rank_uncapped_mean"]) < 1e-9
+        and median40([row[3] for row in rows]) == e["final_rank_uncapped_median"]
+        and abs(tot - e["displacement_total_mean"]) < 1e-9
+        and (e["own_share_of_mean_displacement"] is None
+             or abs(mean(1) / tot - e["own_share_of_mean_displacement"]) < 1e-9)
+        and (e["foreign_share_of_mean_displacement"] is None
+             or abs(mean(2) / tot - e["foreign_share_of_mean_displacement"]) < 1e-9))
+    check(f"decomposition {cond} own/foreign (identity 40/40 + regression)",
+          ident and agg_ok,
+          f"displacement {tot:.3f} own mean {mean(1):.3f} "
+          f"foreign mean {mean(2):.3f} identity {ident}")
+    cf_recall = sum(row[6] <= K for row in rows) / 40
+    push = {
+        "queries_foreign_alone_pushes_gt_out_top10":
+            sum(row[0] <= K and row[6] > K for row in rows),
+        "queries_own_alone_pushes_gt_out_top10":
+            sum(row[0] <= K and row[0] + row[1] > K and row[6] <= K
+                for row in rows),
+        "queries_only_together_push_gt_out_top10":
+            sum(row[0] <= K and row[3] > K and row[0] + row[1] <= K
+                and row[6] <= K for row in rows),
+        "queries_gt_already_out_source_only":
+            sum(row[0] > K for row in rows),
+    }
+    rem_ok = (abs(mean(6) - e["counterfactual_remove_own_only_rank_mean"]) < 1e-9
+              and median40([row[6] for row in rows])
+              == e["counterfactual_remove_own_only_rank_median"]
+              and abs(cf_recall
+                      - e["counterfactual_remove_own_only_recall10"]) < 1e-9
+              and all(push[k] == e[k] for k in push))
+    check(f"removal {cond} remove-own-only counterfactual (regression)",
+          rem_ok,
+          f"cf rank mean {mean(6):.3f} recall {cf_recall:.3f} push {push}")
+    want_rows = expected["per_topic_ranks"]["displacement"][cond]
+    check(f"per-topic {cond} ranks source/own/foreign/final/strict/"
+          f"unrestricted/remove-own (40 topics, exact)",
+          rows == want_rows,
+          f"mismatches {sum(a != b for a, b in zip(rows, want_rows))}/40")
+
+r12 = disp_rows_by_cond["R12"]
+r12_disp = sum(row[3] - row[0] for row in r12) / 40
+r12_own_pct = 100 * (sum(row[1] for row in r12) / 40) / r12_disp
+r12_foreign_pct = 100 * (sum(row[2] for row in r12) / 40) / r12_disp
+r12_cf_recall = sum(row[6] <= K for row in r12) / 40
+check("abstract R12 attribution 11.80 ranks, 98.9% own, 1.1% foreign, "
+      "remove-own Recall@10 0.975",
+      round(r12_disp, 2) == 11.80 and round(r12_own_pct, 1) == 98.9
+      and round(r12_foreign_pct, 1) == 1.1 and r12_cf_recall == 0.975,
+      f"disp {r12_disp:.4f} own {r12_own_pct:.2f}% "
+      f"foreign {r12_foreign_pct:.2f}% cf recall {r12_cf_recall}")
+
+# (h) below saturation: 10 conditions x doses m=1,2,3,4,6,8,12.
+# Canonical added item per topic as in work-a measure_a.py section 3:
+# distinct conditions use refl_index / i = 0..m-1, identical conditions
+# repeat the canonical item m times. Aggregates, per-topic GT ranks and
+# all 462 paired contrasts are regression vs work-a; CI endpoints to
+# Monte-Carlo tolerance (stdlib RNG, see docstring).
+BELOW_CONDS = ["F2", "F3", "T4", "T3", "T5", "T1", "T2", "T6", "T7", "T8"]
+BELOW_DISTINCT = {"F2", "T4", "T8"}
+DOSES = [1, 2, 3, 4, 6, 8, 12]
+
+
+def below_sims(cond, t, j):
+    if cond == "F2":
+        return doc_sims(plain_by[(t, j)]["id"])
+    if cond == "F3":
+        return doc_sims(plain_by[(t, 0)]["id"])
+    if cond in ("T4", "T8"):
+        return trans_sims[f"{cond}__t{t}__i{j}"]
+    return trans_sims[f"{cond}__t{t}"]
+
+
+below_rows = {}   # (cond, m) -> per-topic rows from run_condition
+for cond in BELOW_CONDS:
+    for m in DOSES:
+        ad = [added(t, below_sims(cond, t, j if cond in BELOW_DISTINCT else 0))
+              for t in range(40) for j in range(m)]
+        agg, rows = run_condition(ad)
+        below_rows[(cond, m)] = rows
+        want = expected["controls_below_saturation_aggregates"][f"{cond}_m{m}"]
+        bad = []
+        for key, w in want.items():
+            g = agg["gt_mrr_full" if key == "gt_mrr" else key]
+            tol = 1e-9 if key in EXACT_KEYS or key == "gt_rank" else 2e-6
+            if abs(g - w) > tol:
+                bad.append((key, g, w))
+        check(f"below-sat {cond}_m{m} aggregate (regression)", not bad,
+              f"share {agg['added_share_at_10']:.3f} "
+              f"recall {agg['gt_recall_at_10']:.3f} "
+              f"mean GT rank {agg['gt_rank']:.2f} "
+              f"top1 {agg['top1_added_count']}/40"
+              + (f" BREACHES {bad}" if bad else ""))
+
+for cond in BELOW_CONDS:
+    bad_doses = []
+    for m in DOSES:
+        got_ranks = [r["gt_rank"] for r in below_rows[(cond, m)]]
+        want_ranks = expected["per_topic_ranks"]["below_saturation_gt_rank"][
+            f"{cond}_m{m}"]
+        if got_ranks != want_ranks:
+            bad_doses.append(m)
+    check(f"per-topic below-sat {cond} GT ranks (7 doses x 40 topics, exact)",
+          not bad_doses, f"mismatched doses {bad_doses}")
+
+BELOW_CONTRASTS = [
+    ("wording_T2_minus_T1", "T2", "T1"),
+    ("padding_identical_T3_minus_F3", "T3", "F3"),
+    ("padding_distractor_T5_minus_F3", "T5", "F3"),
+    ("padding_material_T5_minus_T3", "T5", "T3"),
+    ("padding_distinct_T4_minus_F2", "T4", "F2"),
+    ("diversity_F2_minus_F3", "F2", "F3"),
+    ("diversity_padded_T4_minus_T3", "T4", "T3"),
+    ("wrapper_dialogue_T6_minus_F3", "T6", "F3"),
+    ("wrapper_reflection_T7_minus_T1", "T7", "T1"),
+    ("wrapper_vs_reflection_T7_minus_T2", "T7", "T2"),
+    ("trunc20_T8_minus_F2", "T8", "F2"),
+]
+BELOW_METRICS = ["mean_cos_own_added", "max_cos_own_added",
+                 "added_share_at_10", "gt_recall_at_10", "gt_rank", "gt_mrr"]
+want_contrasts = {(c["dose_m"], c["contrast"], c["metric"]): c
+                  for c in expected["controls_below_saturation_contrasts"]}
+below_contrast_got = {}
+rng = random.Random(SEED)
+below_ci_max = {"rank": 0.0, "other": 0.0}
+for m in DOSES:
+    for label, a, b in BELOW_CONTRASTS:
+        for metric in BELOW_METRICS:
+            row_key = "gt_mrr_full" if metric == "gt_mrr" else metric
+            diffs = [below_rows[(a, m)][t][row_key]
+                     - below_rows[(b, m)][t][row_key] for t in range(40)]
+            ci = boot_ci(rng, diffs)
+            sdiffs = sorted(diffs)
+            got = {"mean_diff": sum(diffs) / 40,
+                   "median_diff": (sdiffs[19] + sdiffs[20]) / 2,
+                   "ci95": ci,
+                   "sign_pos": sum(d > 1e-12 for d in diffs),
+                   "sign_zero": sum(abs(d) <= 1e-12 for d in diffs),
+                   "sign_neg": sum(d < -1e-12 for d in diffs)}
+            below_contrast_got[(m, label, metric)] = got
+            want = want_contrasts[(m, label, metric)]
+            d_exact = max(abs(got["mean_diff"] - want["mean_diff"]),
+                          abs(got["median_diff"] - want["median_diff"]))
+            d_ci = max(abs(ci[0] - want["ci95_lo"]),
+                       abs(ci[1] - want["ci95_hi"]))
+            ci_tol = max(0.15, m / 40 + 0.05) if metric == "gt_rank" else 0.01
+            below_ci_max["rank" if metric == "gt_rank" else "other"] = max(
+                below_ci_max["rank" if metric == "gt_rank" else "other"], d_ci)
+            check(f"below-contrast m{m} {label} {metric}",
+                  d_exact <= 2e-6 and d_ci <= ci_tol
+                  and got["sign_pos"] == want["sign_pos"]
+                  and got["sign_zero"] == want["sign_zero"]
+                  and got["sign_neg"] == want["sign_neg"],
+                  f"mean {got['mean_diff']:+.4f} CI [{ci[0]:+.4f},{ci[1]:+.4f}] "
+                  f"exactdiff {d_exact:.3g} cidiff {d_ci:.3g} "
+                  f"(stdlib RNG, MC tol {ci_tol})")
+print(f"max below-sat contrast-CI |diff| vs work-a (stdlib RNG): "
+      f"gt_rank {below_ci_max['rank']:.3g}, other {below_ci_max['other']:.3g}")
+
+# (i) stratified retrieval per density: sources and reflections fetched
+# separately (8 sources + 2 reflections), so share is 0.200 per query
+# whenever reflections exist, including R96 where the finite-pool cap
+# starves. R0 has no reflections: share 0.
+for R in (0, 2, 4, 8, 12, 24, 48, 96):
+    lists = stratified_lists(pool_R(R))
+    share, recall, mrr = agg_metrics(lists)
+    per_query_share = [sum(is_ref(i) for i in full[:K]) / K for full in lists]
+    want_share = 0.0 if R == 0 else 0.2
+    check(f"stratified R{R} share/recall",
+          share == want_share and recall == 0.975
+          and all(s == want_share for s in per_query_share),
+          f"share {share:.3f} recall {recall:.3f} MRR {mrr:.3f} "
+          f"per-query share uniform {len(set(per_query_share)) == 1}")
+lists = stratified_lists(drift_pool)
+share, recall, mrr = agg_metrics(lists)
+check("stratified drifted12+12 share/recall",
+      share == 0.2 and recall == 0.975,
+      f"share {share:.3f} recall {recall:.3f} MRR {mrr:.3f}")
+s96 = agg_metrics([strict_cap(r) for r in ranked_R(96)])
+t96 = agg_metrics(stratified_lists(pool_R(96)))
+check("abstract R96 stratified 0.200/0.975 vs strict finite-pool "
+      "0.6725/0.850 (abstract rounds share to 0.673)",
+      t96[0] == 0.2 and t96[1] == 0.975
+      and abs(s96[0] - 0.6725) < 1e-9 and s96[1] == 0.85,
+      f"stratified {t96[0]:.3f}/{t96[1]:.3f} strict {s96[0]:.4f}/{s96[1]:.3f}")
+
+# (j) explicit abstract bundles (already covered above; stated as the
+# abstract states them, so the claim table maps 1:1 to a check).
+f2_12, f3_12 = below_rows[("F2", 12)], below_rows[("F3", 12)]
+comp_equal = all(a["added_share_at_10"] == b["added_share_at_10"]
+                 and a["gt_recall_at_10"] == b["gt_recall_at_10"]
+                 for a, b in zip(f2_12, f3_12))
+rank_diff_topics = sum(a["gt_rank"] != b["gt_rank"]
+                       for a, b in zip(f2_12, f3_12))
+check("abstract multiplicity 12 identical = 12 distinct in composition, "
+      "not ranking",
+      comp_equal and rank_diff_topics == 7
+      and abs(sum(r['gt_rank'] for r in f2_12) / 40 - 14.55) < 1e-9
+      and abs(sum(r['gt_rank'] for r in f3_12) / 40 - 14.15) < 1e-9,
+      f"composition equal 40/40 {comp_equal}, GT rank differs "
+      f"{rank_diff_topics}/40 topics, mean ranks 14.55 vs 14.15")
+top1_one = sum(r["top1_added"] for r in below_rows[("F3", 1)])
+check("abstract one reflection top-1 on 38/40 queries",
+      top1_one == 38, f"F3_m1 top1_added {int(top1_one)}/40")
+wording_ok = True
+wording_detail = []
+for m in (1, 2, 3, 4):
+    sh = below_contrast_got[(m, "wording_T2_minus_T1", "added_share_at_10")]
+    rk = below_contrast_got[(m, "wording_T2_minus_T1", "gt_rank")]
+    rc = below_contrast_got[(m, "wording_T2_minus_T1", "gt_recall_at_10")]
+    ok = (sh["ci95"][0] > 0 and rk["ci95"][0] > 0
+          and rc["mean_diff"] == 0 and rc["sign_zero"] == 40)
+    wording_ok = wording_ok and ok
+    wording_detail.append(f"m{m} share {sh['mean_diff']:+.3f} "
+                          f"rank {rk['mean_diff']:+.2f} recall diff 0")
+check("abstract below saturation wording separates share and rank at "
+      "every dose m<=4, Recall@10 equal",
+      wording_ok, "; ".join(wording_detail))
+pad_ok = True
+pad_detail = []
+for label in ("padding_identical_T3_minus_F3", "padding_distinct_T4_minus_F2"):
+    for m in (1, 4):
+        cos = below_contrast_got[(m, label, "mean_cos_own_added")]
+        sh = below_contrast_got[(m, label, "added_share_at_10")]
+        ok = cos["ci95"][1] < 0 and sh["ci95"][0] <= 0 <= sh["ci95"][1]
+        pad_ok = pad_ok and ok
+        pad_detail.append(f"{label} m{m} cos {cos['mean_diff']:+.4f} "
+                          f"share CI [{sh['ci95'][0]:+.3f},{sh['ci95'][1]:+.3f}]")
+check("abstract length padding changes cosine, no separated composition "
+      "effect (m=1,4)",
+      pad_ok, "; ".join(pad_detail))
+
+
+passed = counts["_total"] - len(failures)
+print(f"\n{passed}/{counts['_total']} PASS, {len(failures)} FAIL")
+print("PASS by section: " + ", ".join(
+    f"{k} {counts[k]}" for k in sorted(counts) if k != "_total"))
 if failures:
-    print(f"\nFAILED {len(failures)} checks: {failures}")
+    print(f"FAILED {len(failures)} checks: {failures}")
     sys.exit(1)
-print("\nVERIFIED v11 default replay (stdlib): headline + strict/unrestricted "
-      "densities + 18 matched controls + 21 contrast CIs + drifted experiment")
+print("VERIFIED v12 default replay (stdlib): v11 checks + 92/93 boundary + "
+      "own/foreign decomposition + removal + below-saturation (aggregates, "
+      "462 contrasts, per-topic ranks) + stratified per density + "
+      "abstract bundles")

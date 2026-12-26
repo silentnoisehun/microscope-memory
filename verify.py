@@ -79,7 +79,11 @@ outside this replay and are labelled as such in the manuscript.
 One honest difference from the numpy reference (work-a measure_a.py):
 bootstrap CIs use the stdlib Mersenne-Twister RNG (random.Random,
 same seed 20261226, same 10,000 resamples, same percentile
-definition) instead of numpy PCG64, so CI endpoints are checked to
+definition; resample indices are drawn uniformly by byte rejection
+-- bytes >= 240 discarded, index = byte mod 40 -- which is the same
+uniform-with-replacement resampling, only faster than
+random.choices, so the replay fits sandbox time limits) instead of
+numpy PCG64, so CI endpoints are checked to
 Monte-Carlo tolerance (0.01; for gt_rank diffs max(0.15, dose/40+0.05)
 ranks, because identical-copy rank diffs are multiples of the dose, so
 the bootstrap-mean support step is dose/40 and an MC percentile
@@ -158,7 +162,7 @@ assert len(arr) == len(order) * DIM
 vecs, norms = {}, {}
 for i, name in enumerate(order):
     v = arr[i * DIM:(i + 1) * DIM]
-    vecs[name] = v
+    vecs[name] = list(v)  # same float32 values; list dot-products faster
     norms[name] = math.sqrt(math.fsum(x * x for x in v))
 
 doc_index = {d["id"]: i for i, d in enumerate(docs)}
@@ -530,8 +534,33 @@ def percentile(sorted_vals, p):
     return sorted_vals[lo] * (hi - rank) + sorted_vals[hi] * (rank - lo)
 
 
+_BYTE_INDEX = bytes(b % 40 for b in range(256))
+_BYTE_DELETE = bytes(range(240, 256))
+
+
 def boot_ci(rng, vals):
-    boots = sorted(sum(rng.choices(vals, k=40)) / 40 for _ in range(10000))
+    # 10,000 bootstrap resamples of 40 values, percentile CI as before.
+    # Indices are uniform on 0..39 by byte rejection (bytes >= 240
+    # discarded, index = byte mod 40; 240 = 6*40, so every index has
+    # exactly 6 preimages -- no modulo bias). Same resampling
+    # distribution as rng.choices(vals, k=40), ~3x faster, which
+    # keeps the whole replay inside sandbox time limits. The RNG
+    # stream differs from choices(), so endpoints move within the
+    # stated Monte-Carlo tolerance, as they already did vs numpy.
+    get = vals.__getitem__
+    if hasattr(rng, "randbytes"):
+        need = 40 * 10000
+        raw = b""
+        while len(raw) < need:
+            raw += rng.randbytes(
+                int((need - len(raw)) * 1.1) + 64).translate(
+                    _BYTE_INDEX, delete=_BYTE_DELETE)
+        idx = raw[:need]
+        boots = sorted(sum(map(get, idx[i:i + 40])) / 40
+                       for i in range(0, need, 40))
+    else:  # Python < 3.9: no Random.randbytes
+        boots = sorted(sum(rng.choices(vals, k=40)) / 40
+                       for _ in range(10000))
     return [percentile(boots, 2.5), percentile(boots, 97.5)]
 
 
@@ -1583,14 +1612,12 @@ for _name, _lists, _want in (
 # (n) v15 provenance: shipped generator + transformed texts
 # (11 checks). Embedding model revision remains recovered, not
 # recorded at freeze; no embedding regeneration is checked here.
-import importlib.util as _ilu
-
-
-def _load_module(name, path):
-    spec = _ilu.spec_from_file_location(name, path)
-    mod = _ilu.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+# Plain imports of the two shipped provenance scripts (stdlib only,
+# definitions only at import time; both guard main() behind
+# __name__ == "__main__"). No dynamic code loading.
+sys.path.insert(0, str(DATA))
+import build_corpus_v6 as _gen_module
+import reconstruct_transformed_texts as _rt_module
 
 
 for _fn, _want in (
@@ -1604,7 +1631,7 @@ for _fn, _want in (
     check(f"provenance hash {_fn} [evidence R]", _got == _want,
           _got[:12])
 
-_gen = _load_module("build_corpus_v6", DATA / "build_corpus_v6.py")
+_gen = _gen_module
 _q, _d = _gen.build()
 _blob = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in _q + _d)
 check("provenance generator corpus sha256 [evidence R]",
@@ -1628,8 +1655,7 @@ check("provenance transformed ids == embedding ids [evidence R]",
 check("provenance transformed words field [evidence R]",
       all(r["words"] == len(r["text"].split()) for r in _tt))
 
-_rt = _load_module("reconstruct_transformed_texts",
-                   DATA / "reconstruct_transformed_texts.py")
+_rt = _rt_module
 _trans = _rt.build(corpus_rows)
 _rebuilt = "".join(
     json.dumps({"id": tid, "text": txt, "words": _rt.wc(txt)},

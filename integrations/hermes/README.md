@@ -15,8 +15,11 @@ a memory, conflict handling, daemon boundaries, privacy, deletion/export.
 
 ## Install (full, with living daemon)
 
-1. Get the `microscope-mem` binary (build with embeddings, or release):
-   https://github.com/silentnoisehun/microscope-memory
+1. Get the `microscope-mem` binary, **minimum release v2.1.3** (the first
+   release containing the pinned embedding-model revision below; older
+   releases do not contain the model pin). Build with embeddings, or use
+   the v2.1.3-or-newer release:
+   https://github.com/silentnoisehun/microscope-memory/releases
 2. One-shot install:
    ```bash
    ./scripts/install.sh            # Linux/macOS
@@ -36,7 +39,7 @@ a memory, conflict handling, daemon boundaries, privacy, deletion/export.
    memory:
      provider: microscope
    ```
-   Env: `MICROSCOPE_BIN` (binary path), `MICROSCOPE_HOME` (home dir).
+   Env: `MICROSCOPE_BIN` (executable name on PATH or path), `HERMES_HOME` (active profile).
 
 On first start an **empty home** is created (`layers/ output/ tmp/ backups/
 exports/ config.toml`) with **candle embeddings mandatory**
@@ -48,10 +51,15 @@ the Hugging Face cache; after that first download, embedding runs fully
 on this machine and no memory content is sent anywhere. A config without
 candle is refused — embeddings are never off, mock, or a silent fallback.
 
-Provider, setup wizard and daemon all use **one memory home**:
-`~/.microscope-hermes` by default, or the home saved by
-`hermes memory setup` in `microscope.json` (read back by all three), or
-`MICROSCOPE_HOME`. The binary subprocess receives a small environment
+Provider, setup wizard, CLI and daemon use **one memory folder per
+Hermes profile**: `<profile>/microscope-home` by default (the profile is
+`HERMES_HOME`, e.g. `~/.hermes/profiles/coder`), or the home saved for
+that profile by `hermes memory setup` in `<profile>/microscope.json`
+(read back by all of them before any availability check). The CLI takes
+`--hermes-home PATH` or `--profile NAME`; `install-service` writes a
+separate service/task per profile. A bare `microscope-mem` binary name
+(the setup default) is resolved through `PATH`. Setup intervals are
+saved as numbers. The binary subprocess receives a small environment
 only — `PATH`, `HOME`, locale, Hugging Face cache settings and
 `MICROSCOPE_CONFIG` — never Hermes' own keys. Backup/export tools write
 only into the home's own `backups/` / `exports/` folders; the model

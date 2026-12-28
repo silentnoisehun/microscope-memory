@@ -1,10 +1,11 @@
 [Unit]
-Description=Microscope living memory heartbeat timer (alternative to daemon)
+Description=Microscope living memory heartbeat timer (Hermes profile __PROFILE__)
 
 [Timer]
 OnBootSec=2min
 OnUnitActiveSec=15min
 Persistent=true
+Unit=microscope-living-__PROFILE__.service
 
 [Install]
 WantedBy=timers.target

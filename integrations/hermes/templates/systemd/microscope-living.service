@@ -1,12 +1,12 @@
 [Unit]
-Description=Microscope living memory daemon (Hermes provider)
+Description=Microscope living memory daemon (Hermes profile __PROFILE__)
 After=network.target
 
 [Service]
 Type=simple
+Environment=HERMES_HOME=__HERMES_HOME__
 Environment=MICROSCOPE_BIN=__BINARY__
-Environment=MICROSCOPE_HOME=__HOME__
-ExecStart=/usr/bin/env python3 -m hermes_microscope.cli --binary __BINARY__ --home __HOME__ daemon
+ExecStart=/usr/bin/env python3 -m hermes_microscope.cli --hermes-home __HERMES_HOME__ --binary __BINARY__ --home __HOME__ daemon
 Restart=always
 RestartSec=30
 

@@ -10,8 +10,9 @@ try:
     from agent.memory_provider import MemoryProvider
 except Exception:  # standalone tests / older Hermes
     MemoryProvider = object
-from .client import MicroscopeClient, resolve_home, saved_choices
-from .living import LivingMemory, DEFAULT_SCHEDULE
+from .client import (MicroscopeClient, profile_home, resolve_binary,
+                     resolve_home, saved_choices)
+from .living import LivingMemory, DEFAULT_SCHEDULE, normalize_schedule
 
 log = logging.getLogger(__name__)
 
@@ -52,8 +53,9 @@ RULES_BLOCK = (
  "Full contract: RULES.md in the hermes-microscope-provider package.")
 
 class MicroscopeMemoryProvider(MemoryProvider):
-    def __init__(self, client=None):
-        self._client = client or MicroscopeClient()
+    def __init__(self, client=None, hermes_home=None):
+        self.hermes_home = profile_home(hermes_home)
+        self._client = client or MicroscopeClient(hermes_home=self.hermes_home)
         self._session_id = ""
         self._sync_thread = None
         self._agent_context = "primary"
@@ -62,29 +64,42 @@ class MicroscopeMemoryProvider(MemoryProvider):
     def name(self): return "microscope"
 
     def is_available(self):
+        # Read this profile's saved setup choices before deciding: a
+        # custom binary/home chosen in setup must count here, and a bare
+        # "microscope-mem" default resolves through PATH.
+        if isinstance(self._client, MicroscopeClient):
+            self._client.apply_saved_choices(self.hermes_home)
         return self._client.available()
 
     def initialize(self, session_id, **kwargs):
         self._session_id = session_id or ""
         self._agent_context = kwargs.get("agent_context") or "primary"
-        hermes_home = kwargs.get("hermes_home")
-        # One memory home, shared with setup wizard and daemon: saved
-        # microscope.json choices are read back here, and the provider
-        # never switches to a separate profile folder the daemon would
-        # not back up.
-        saved = saved_choices(hermes_home)
-        if saved.get("binary") and getattr(self._client, "_binary_explicit", False) is not True:
-            self._client.binary = saved["binary"]
-        if getattr(self._client, "_home_explicit", False) is not True:
-            self._client.home = resolve_home(saved=saved)
+        # One memory folder per profile: hermes_home is the active
+        # profile directory; defaults, saved choices, CLI and service
+        # all scope to it. An explicit client home still wins.
+        self.hermes_home = profile_home(kwargs.get("hermes_home") or self.hermes_home)
+        if isinstance(self._client, MicroscopeClient):
+            self._client.apply_saved_choices(self.hermes_home)
+        else:
+            saved = saved_choices(self.hermes_home)
+            if saved.get("binary"):
+                self._client.binary = resolve_binary(saved["binary"])
+            if getattr(self._client, "_home_explicit", False) is not True:
+                self._client.home = resolve_home(saved=saved,
+                                                 hermes_home=self.hermes_home)
         self._client.ensure_home()
 
     def system_prompt_block(self):
         return RULES_BLOCK
 
     def _living(self):
+        saved = saved_choices(self.hermes_home)
+        cfg_schedule = normalize_schedule(saved)
+        from .living import LivingConfig
         return LivingMemory(binary=getattr(self._client, "binary", None),
-                            home=getattr(self._client, "home", None))
+                            home=getattr(self._client, "home", None),
+                            config=LivingConfig(schedule=cfg_schedule),
+                            hermes_home=self.hermes_home)
 
     def prefetch(self, query, *, session_id=""):
         if not query or not self.is_available(): return ""
@@ -173,21 +188,38 @@ class MicroscopeMemoryProvider(MemoryProvider):
 
     def get_config_schema(self):
         return [
-          {"key":"binary","description":"Path to microscope-mem binary (or set MICROSCOPE_BIN)","default":"microscope-mem"},
-          {"key":"home","description":"Empty Microscope home directory (created if missing)","default":"~/.microscope-hermes"},
-          {"key":"daemon","description":"Living daemon autostart (heartbeat/consolidation/reflection/dream/backup)","default":True},
-          {"key":"heartbeat_seconds","description":"Heartbeat interval","default":DEFAULT_SCHEDULE["heartbeat_seconds"]},
-          {"key":"consolidation_seconds","description":"Consolidation interval","default":DEFAULT_SCHEDULE["consolidation_seconds"]},
-          {"key":"reflection_seconds","description":"Reflection interval","default":DEFAULT_SCHEDULE["reflection_seconds"]},
-          {"key":"dream_seconds","description":"Dream consolidation interval (reverie, never fact)","default":DEFAULT_SCHEDULE["dream_seconds"]},
-          {"key":"backup_seconds","description":"Backup interval","default":DEFAULT_SCHEDULE["backup_seconds"]},
+          {"key":"binary","type":"text","description":"microscope-mem executable name (resolved on PATH) or path; blank uses PATH","default":"microscope-mem"},
+          {"key":"home","type":"text","description":"Microscope home for this profile; blank uses <profile>/microscope-home","default":""},
+          {"key":"daemon","type":"boolean","description":"Living daemon autostart (heartbeat/consolidation/reflection/dream/backup)","default":True},
+          {"key":"heartbeat_seconds","type":"integer","description":"Heartbeat interval in seconds","default":int(DEFAULT_SCHEDULE["heartbeat_seconds"])},
+          {"key":"consolidation_seconds","type":"integer","description":"Consolidation interval in seconds","default":int(DEFAULT_SCHEDULE["consolidation_seconds"])},
+          {"key":"reflection_seconds","type":"integer","description":"Reflection interval in seconds","default":int(DEFAULT_SCHEDULE["reflection_seconds"])},
+          {"key":"dream_seconds","type":"integer","description":"Dream consolidation interval in seconds (reverie, never fact)","default":int(DEFAULT_SCHEDULE["dream_seconds"])},
+          {"key":"backup_seconds","type":"integer","description":"Backup interval in seconds","default":int(DEFAULT_SCHEDULE["backup_seconds"])},
         ]
 
     def save_config(self, values, hermes_home):
-        p = Path(hermes_home)/"microscope.json"
+        values = dict(values or {})
+        # Intervals are saved as numbers, never strings, even if a setup
+        # UI handed them back as text.
+        for key, default in DEFAULT_SCHEDULE.items():
+            if key in values:
+                try:
+                    values[key] = int(values[key])
+                except Exception:
+                    values[key] = int(default)
+        self.hermes_home = profile_home(hermes_home)
+        p = self.hermes_home / "microscope.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(values, indent=2), encoding="utf-8")
-        if values.get("binary"): self._client.binary = values["binary"]
-        if values.get("home"): self._client.home = Path(values["home"]).expanduser()
+        if isinstance(self._client, MicroscopeClient):
+            self._client.apply_saved_choices(self.hermes_home)
+        else:
+            if values.get("binary"):
+                self._client.binary = resolve_binary(values["binary"])
+            self._client.home = resolve_home(values.get("home") or None,
+                                             saved=values,
+                                             hermes_home=self.hermes_home)
 
 def register(ctx):
     ctx.register_memory_provider(MicroscopeMemoryProvider())

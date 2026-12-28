@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.3] - 2026-12-28
+
+### Fixed
+
+- **Hermes provider profile isolation** (`integrations/hermes`, plugin 0.2.1): one memory folder per Hermes profile (`<profile>/microscope-home` by default); defaults, CLI (`--hermes-home`/`--profile`) and service templates are profile-scoped. Saved setup choices are read before availability checks, a bare `microscope-mem` default resolves through PATH, and setup intervals are typed/saved as numbers. Default-setup recall is covered by tests.
+- **TOML Windows paths** in generated Hermes homes are escaped as TOML basic strings, so `C:\Users\...` homes produce valid `config.toml`.
+- **Minimum release for the pinned embedding model:** v2.1.3 is the first release containing the pinned `all-MiniLM-L6-v2` revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`; Hermes installs require v2.1.3 or newer. Candle remains mandatory, never off/mock/fallback.
+
 ## [Unreleased]
 
 ### Added

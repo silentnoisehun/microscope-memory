@@ -1,5 +1,5 @@
 name: microscope
-version: 0.2.0
+version: 0.2.1
 description: Microscope Memory — living local memory home, candle embeddings, pre-configured daemon, correction beside original, dream never fact
 hooks: [prefetch, sync_turn, on_memory_write, on_session_end, on_pre_compress]
 provides_hooks: [prefetch, sync_turn, on_memory_write, on_session_end, on_pre_compress]

@@ -10,7 +10,8 @@ import json, os, shutil, subprocess, tarfile, time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from .client import child_env, resolve_home, saved_choices, MODEL_REVISION
+from .client import (child_env, resolve_home, saved_choices, MODEL_REVISION,
+                     profile_home, render_config, resolve_binary)
 
 DEFAULT_SCHEDULE = {
     "heartbeat_seconds": 900,        # 15 min: health + status pulse
@@ -20,6 +21,22 @@ DEFAULT_SCHEDULE = {
     "backup_seconds": 86400,         # 24 h: backup archive, keep last N
     "backup_keep": 7,
 }
+
+def numeric_interval(value, default):
+    """Intervals stay numeric even if a setup UI saved them as strings."""
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        return int(value)
+    except Exception:
+        return int(default)
+
+def normalize_schedule(schedule):
+    out = dict(DEFAULT_SCHEDULE)
+    for key, default in DEFAULT_SCHEDULE.items():
+        if key in (schedule or {}):
+            out[key] = numeric_interval(schedule[key], default)
+    return out
 
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
@@ -39,29 +56,35 @@ class LivingConfig:
         if p.exists():
             data = json.loads(p.read_text(encoding="utf-8"))
             cfg = cls(binary=data.get("binary", ""), home=data.get("home", ""))
-            cfg.schedule.update(data.get("schedule", {}))
+            merged = dict(data.get("schedule", {}) or {})
             # microscope.json (hermes memory setup) is flat: schedule keys
             # sit beside binary/home instead of under "schedule".
             for key in DEFAULT_SCHEDULE:
                 if key in data:
-                    cfg.schedule[key] = data[key]
+                    merged[key] = data[key]
+            cfg.schedule = normalize_schedule(merged)
             cfg.enabled.update(data.get("enabled", {}))
             return cfg
         return cls()
 
     def save(self, path):
+        self.schedule = normalize_schedule(self.schedule)
         p = Path(path).expanduser(); p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
         return p
 
 class LivingMemory:
     """One empty home, one agent. Never touches another agent's home."""
-    def __init__(self, binary=None, home=None, config=None, runner=None):
+    def __init__(self, binary=None, home=None, config=None, runner=None,
+                 hermes_home=None):
         self.config = config or LivingConfig()
-        self.binary = binary or self.config.binary or os.environ.get("MICROSCOPE_BIN") \
-            or shutil.which("microscope-mem") or ""
+        self.config.schedule = normalize_schedule(self.config.schedule)
+        self.hermes_home = profile_home(hermes_home)
+        saved = saved_choices(self.hermes_home)
+        self.binary = resolve_binary(binary or self.config.binary or None,
+                                     saved=saved)
         self.home = resolve_home(home or self.config.home or None,
-                                 saved=saved_choices())
+                                 saved=saved, hermes_home=self.hermes_home)
         self._runner = runner  # injectable for tests: fn(argv, env) -> (rc, out)
         self.state_path = self.home / "living-state.json"
 
@@ -71,13 +94,7 @@ class LivingMemory:
             (self.home / d).mkdir(parents=True, exist_ok=True)
         cfg = self.home / "config.toml"
         if not cfg.exists():
-            cfg.write_text(
-                f'[paths]\nlayers_dir = "{self.home}/layers"\n'
-                f'output_dir = "{self.home}/output"\ntemp_dir = "{self.home}/tmp"\n'
-                '[embedding]\nprovider = "candle"\n'
-                f'model = "sentence-transformers/all-MiniLM-L6-v2"\nmodel_revision = "{MODEL_REVISION}"\ndim = 384\nmax_depth = 5\n'
-                '[hooks]\nenabled = true\nread_only = false\nwrite_enabled = true\nmin_importance = 5\n',
-                encoding="utf-8")
+            cfg.write_text(render_config(self.home), encoding="utf-8")
         self.assert_candle(cfg)
         return cfg
 
@@ -96,8 +113,9 @@ class LivingMemory:
     def run_cmd(self, *args, timeout=300):
         if self._runner:
             return self._runner([self.binary, *args], self.env())
+        self.binary = resolve_binary(self.binary)
         if not self.binary or not Path(self.binary).exists():
-            raise RuntimeError("microscope-mem binary not found; set MICROSCOPE_BIN")
+            raise RuntimeError("microscope-mem binary not found on PATH; set MICROSCOPE_BIN")
         r = subprocess.run([self.binary, *args], env=self.env(),
                            capture_output=True, text=True, timeout=timeout)
         return r.returncode, (r.stdout + r.stderr).strip()
@@ -119,7 +137,7 @@ class LivingMemory:
             "home": str(self.home), "config": str(cfg),
             "candle_embedding": True,
             "binary": self.binary or None,
-            "binary_exists": bool(self.binary and Path(self.binary).exists()),
+            "binary_exists": bool(resolve_binary(self.binary) and Path(resolve_binary(self.binary)).exists()),
             "index_built": (self.home / "output" / "meta.bin").exists(),
             "state": self._state(), "checked_at": utcnow(),
         }
@@ -178,7 +196,7 @@ class LivingMemory:
                 last_ts = datetime.fromisoformat(last).timestamp()
             except Exception:
                 due.append(name); continue
-            if now - last_ts >= self.config.schedule[key]:
+            if now - last_ts >= numeric_interval(self.config.schedule.get(key), DEFAULT_SCHEDULE[key]):
                 due.append(name)
         return due
 

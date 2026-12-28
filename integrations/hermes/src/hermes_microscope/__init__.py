@@ -4,4 +4,4 @@ from .living import LivingMemory, LivingConfig
 
 __all__ = ["MicroscopeMemoryProvider", "register", "RULES_BLOCK",
            "LivingMemory", "LivingConfig"]
-__version__ = "0.2.0"
+__version__ = "0.2.1"
